@@ -205,7 +205,7 @@ export default async function HomePage() {
           <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600">{d.getStartedDescription}</p>
           <div className="mt-4 flex flex-wrap gap-2">
             <Link href="/api-keys" className="inline-flex min-h-11 items-center rounded-lg bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-700">{d.apiKeys}</Link>
-            <a href="https://netthouse.com/docs" target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-100">{locale === "ru" ? "Краткое руководство x402" : "x402 quickstart"}</a>
+            <a href={locale === "ru" ? "https://netthouse.com/ru/docs#quickstart" : "https://netthouse.com/docs#quickstart"} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-100">{locale === "ru" ? "Краткое руководство x402" : "x402 quickstart"}</a>
           </div>
         </section>
       )}
