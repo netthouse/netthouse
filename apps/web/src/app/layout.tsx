@@ -36,19 +36,19 @@ export default async function RootLayout({
       <html lang={locale}>
         <body className="min-h-screen overflow-x-hidden bg-slate-50 text-slate-900 antialiased">
           {userId ? (
-            <div className="min-h-screen md:flex">
+            <div className="flex h-dvh min-h-0 overflow-hidden">
               <Sidebar
                 locale={locale}
                 orgs={orgs}
                 currentOrgId={currentOrg?.id ?? null}
               />
-              <div className="min-w-0 flex-1">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                 <MobileNavigation
                   locale={locale as "en" | "ru"}
                   orgs={orgs}
                   currentOrgId={currentOrg?.id ?? null}
                 />
-                <main className="min-h-[calc(100vh-3.5rem)] min-w-0 pb-[calc(5rem+env(safe-area-inset-bottom))] md:min-h-screen md:pb-0">
+                <main className="min-h-0 min-w-0 flex-1 overflow-y-scroll overscroll-y-contain pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0">
                   {children}
                 </main>
               </div>
