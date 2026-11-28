@@ -14,3 +14,46 @@ body {
 .mobile-bottom-nav {
   padding-bottom: calc(env(safe-area-inset-bottom) + 0.25rem);
 }
+
+/* Responsive Clerk profile inside the settings column. */
+.settings-user-profile {
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.settings-user-profile .cl-userProfile-root,
+.settings-user-profile .cl-cardBox {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+
+@container (max-width: 48rem) {
+  .settings-user-profile .cl-userProfile-root .cl-navbar {
+    display: none;
+  }
+
+  .settings-user-profile .cl-userProfile-root .cl-navbarMobileMenuRow {
+    display: flex;
+  }
+
+  .settings-user-profile .cl-userProfile-root .cl-cardBox {
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+@container (max-width: 30rem) {
+  .settings-user-profile .cl-userProfile-root .cl-profileSection {
+    flex-direction: column-reverse;
+    gap: 0.5rem;
+  }
+
+  .settings-user-profile .cl-userProfile-root .cl-profileSectionHeader {
+    align-self: flex-start;
+    margin-top: 0;
+    transform: none;
+    padding: 0;
+  }
+}

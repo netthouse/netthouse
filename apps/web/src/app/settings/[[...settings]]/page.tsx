@@ -45,12 +45,9 @@ export default async function SettingsPage() {
             {settings.accountSecurityDescription}
           </p>
         </div>
-        <div className="min-w-0">
+        <div className="settings-user-profile">
           <UserProfile path="/settings" routing="path" />
         </div>
-        <p className="mt-4 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm leading-6 text-blue-950">
-          {settings.googlePrerequisite}
-        </p>
       </section>
 
       <ActiveSessions locale={locale} />
