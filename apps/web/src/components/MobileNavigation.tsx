@@ -64,6 +64,7 @@ export default function MobileNavigation({
     { href: "/payments", label: t.nav.payments },
     { href: "/commission", label: t.nav.commission },
     { href: "/billing", label: t.nav.billing },
+    { href: "/settings", label: t.nav.settings },
   ];
 
   useEffect(() => {

@@ -32,10 +32,11 @@ export default function Sidebar({
     { href: "/payments", label: t.nav.payments },
     { href: "/commission", label: t.nav.commission },
     { href: "/billing", label: t.nav.billing ?? "Billing" },
+    { href: "/settings", label: t.nav.settings },
   ];
 
   return (
-    <aside className="hidden md:flex w-64 shrink-0 bg-slate-900 text-white min-h-screen p-4 flex-col">
+    <aside className="hidden h-full min-h-0 w-64 shrink-0 flex-col overflow-y-auto bg-slate-900 p-4 text-white md:flex">
       <div className="mb-6">
         <img src="/netthouse-horizontal-white.svg" alt="Netthouse" className="h-8 w-auto" />
         <p className="text-xs text-slate-400 mt-1">{t.tagline}</p>
