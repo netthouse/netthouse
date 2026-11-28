@@ -12,6 +12,8 @@ import { organizationRoutes } from "./routes/organizations.js";
 import discoverRoutes from "./routes/discover.js";
 import commissionRoutes from "./routes/commission.js";
 import billingRoutes from "./routes/billing.js";
+import { writeX402Event } from "./lib/x402-events.js";
+import type { X402PaymentContext } from "./middleware/x402.js";
 
 const server = Fastify({ logger: true });
 
@@ -29,6 +31,7 @@ await server.register(cors, {
     "Content-Type",
     "Authorization",
     "X-Payment",
+    "X-Netthouse-Attempt-Id",
   ],
   credentials: true,
 });
@@ -39,6 +42,28 @@ server.get("/health", async () => {
     service: "netthouse-api",
     time: new Date().toISOString(),
   };
+});
+
+server.addHook("onResponse", async (request, reply) => {
+  const payment = (request as typeof request & { x402Payment?: X402PaymentContext }).x402Payment;
+  if (!payment) return;
+
+  const delivered = reply.statusCode >= 200 && reply.statusCode < 300;
+  await writeX402Event({
+    orgId: payment.orgId,
+    paymentId: payment.paymentId ?? null,
+    attemptId: payment.attemptId,
+    requestId: payment.requestId,
+    eventType: delivered ? "x402.resource_delivered" : "x402.resource_failed_after_payment",
+    severity: delivered ? "success" : "error",
+    network: payment.network,
+    resource: payment.resource,
+    amountRaw: payment.amount,
+    payerAddress: payment.fromAddress,
+    payToAddress: payment.payToAddress,
+    txHash: payment.txHash || null,
+    httpStatus: reply.statusCode,
+  });
 });
 
 server.get("/", async () => {

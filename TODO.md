@@ -1,7 +1,61 @@
-# Mobile web dashboard TODO
+# Netthouse — статус и план продукта
 
-- [x] **Responsive shell and navigation:** Keep the current Next.js dashboard at `app.netthouse.com`, preserve the desktop sidebar from tablet/desktop widths, and add a mobile header, organization selector/menu, secondary-route drawer, and bottom navigation for Dashboard, Accounts, Transactions, and Billing. The navigation must reuse Clerk auth, the existing current-organization action, and EN/RU locale.
-- [x] **Core finance screens:** At mobile widths, show Accounts, Transactions, and Clearing as readable stacked cards; keep existing balances, transaction creation, ledger entries, proposals, clearing totals, loading/empty/error handling, and apply-netting behavior available.
-- [x] **Payments and commission screens:** Display payment and commission rows as mobile cards with readable amounts/status and abbreviated long hashes/addresses; provide copy actions for full addresses/identifiers; preserve BaseScan links and MetaMask commission payment, including a clear cancellation message.
-- [x] **Billing and API key screens:** Display Free `$0`, Pro `$29/month`, and Enterprise `$299/month` as vertical plan cards; preserve NOWPayments USDC Base checkout. Show API keys as mobile cards, keep create/revoke flows usable, and retain the one-time reveal and copy behavior for newly created keys.
-- [ ] **Responsive behavior and existing desktop:** Support 320, 375, 390, 430, 768, and 1280 px layouts without page-level horizontal overflow; make touch targets at least 44 px; ensure forms, dialogs, long values, safe areas, keyboard focus, and Russian copy remain usable without removing desktop functionality.
+**Обновлено:** 28 ноября 2026 г.
+**Фокус продукта:** финансовая инфраструктура для AI-агентов и API-сервисов: x402-платежи в криптовалюте, учёт, сверка и управление расходами.
+
+## Что уже сделано
+
+- [x] **x402 и криптоплатежи:** сервис принимает платежи за HTTP-ресурсы в USDC на Base; есть SDK `@netthouse/sdk` версии 0.1.4.
+- [x] **Финансовое ядро:** двойная бухгалтерская запись, счета, транзакции и Clearing Engine для сведения встречных потоков.
+- [x] **Кабинет и безопасность:** Clerk-аутентификация, защита API JWT и разграничение доступа к организациям; устаревшая схема `X-User-Id` удалена из dashboard-потока.
+- [x] **Комиссия Netthouse:** кабинет показывает начисленную комиссию и поддерживает оплату USDC через MetaMask; перевод требует подтверждения владельца кошелька.
+- [x] **Крипто-оплата тарифов MVP:** checkout Pro/Enterprise через NOWPayments в USDC на Base; endpoint IPN/webhook добавлен, тестовый callback получил HTTP 200. Это подтверждает доставку тестового callback, но не успешную реальную оплату.
+- [x] **Поля подписки:** добавлены provider/payment/order identifiers и подготовлены миграции для хранения данных провайдера и платежа.
+- [x] **Веб-инфраструктура:** dashboard перенесён на Vercel под `app.netthouse.com`, API и основной сайт остались на Render; Clerk после настройки middleware работает.
+- [x] **Мобильный веб-кабинет:** адаптивный dashboard для браузера, не APK; пользователь подтвердил, что он работает. Изменение шапки и порядка EN/RU применено локально и пользователь запросил production-публикацию, но результат `git push`/Vercel в этой переписке ещё не подтверждён.
+
+## Ближайшие задачи — закрыть надёжность перед масштабированием
+
+1. [ ] **Подтвердить релиз мобильной шапки:** проверить, что commit с увеличенным логотипом/названием/гамбургером и языковым переключателем выше пунктов меню запушен и Vercel завершил production deployment.
+2. [ ] **Проверить production-схему:** убедиться, что актуальные миграции подписок применены в production DB и поля `provider`, `currency`, `amount`, `provider_payment_id`, `provider_order_id` и ограничения уникальности доступны API.
+3. [ ] **Закрыть полный цикл тарифа:** проверить цепочку checkout → валидный IPN → проверка статуса/суммы/валюты/сети/order ID → идемпотентная обработка → активация правильного тарифа и срока → истечение/понижение тарифа при неуплате. Реально завершённая оплата пока не подтверждена; тестировать через доступный sandbox/test mode, если он настроен, и не проводить реальный платёж без отдельного решения.
+4. [ ] **Проверить права тарифа:** определить и реализовать, какие API-возможности и лимиты доступны на Free, Pro и Enterprise; не полагаться только на скрытие кнопок в интерфейсе.
+5. [ ] **Честно оформить продление:** пока автоматическое списание криптовалюты не реализовано и проверено, показывать тариф как оплату на период с ручным продлением, напоминанием до окончания срока и понятным статусом платежа.
+
+## Что добавить в кабинет, чтобы решать задачи клиентов с криптой
+
+### Приоритет 1 — Операционный центр x402
+
+- [ ] **Журнал событий и платежей:** запросы, HTTP 402, подтверждённые оплаты, ошибки и статусы webhook/IPN с временем, сетью, asset, суммой, transaction hash и API key/endpoint.
+- [ ] **Обработка сбоев:** видимые причины непринятых/задержанных платежей, безопасный повтор доставки webhook, дедупликация событий и журнал аудита.
+- [ ] **Аналитика выручки и использования:** запросы и оплаченные вызовы, gross/net, комиссия, конверсия 402→paid, разбивка по API, endpoint, организации и ключу; фильтры по периоду и CSV-экспорт.
+
+### Приоритет 2 — Казначейство без хранения ключей
+
+- [ ] **Read-only мониторинг Base-кошельков:** пользователь добавляет публичные адреса; кабинет показывает USDC-баланс и историю входящих/исходящих операций, не запрашивая seed phrase или private key.
+- [ ] **Оповещения о ликвидности:** уведомления о низком USDC-балансе, резком изменении потоков и ожидающих подтверждениях — сначала без автоматической отправки средств.
+- [ ] **Сверка ledger ↔ blockchain:** сопоставление внутренних записей с транзакциями Base, понятный список расхождений и выгрузка для бухгалтера.
+
+### Приоритет 3 — Контроль расходов AI-агентов
+
+- [ ] **Бюджеты и лимиты API-ключей:** дневной/месячный лимит, предупреждение при приближении к порогу, лимит числа вызовов и быстрая блокировка/ротация ключа.
+- [ ] **Отчёт по агентам и сервисам:** сколько каждый агент потратил на какие API и за какой период; экспорт для команды и разбора расходов.
+- [ ] **Командная работа:** роли, журнал действий и подтверждение чувствительных операций несколькими участниками организации — после появления реальных командных клиентов.
+
+### Приоритет 4 — Упростить подключение продавцов API
+
+- [ ] **Мастер подключения x402:** проверить endpoint, цену, сеть и asset; показать пример интеграции с SDK и тестовый сценарий HTTP 402 → оплата → доступ.
+- [ ] **Диагностика интеграции:** проверка доступности endpoint, корректности ответа 402 и конфигурации платёжного адреса; подсказки по ошибкам прямо в кабинете.
+
+## Позже
+
+- [ ] **Lemon Squeezy для автоматических fiat-подписок** — после завершения и проверки крипто-подписок; это отдельная задача от x402-платежей.
+- [ ] **Новые сети и токены** — добавлять по подтверждённому спросу и только вместе с проверками сети, комиссий, подтверждений, учёта и сверки. На первом этапе держать фокус на USDC/Base.
+- [ ] **Возвраты:** если появятся, оформлять как контролируемый ручной процесс с записью on-chain transaction; не обещать отмену уже подтверждённого криптоперевода.
+
+## Принципы продукта
+
+- По умолчанию некастодиальная модель: Netthouse не просит seed phrase/private key и не подписывает переводы за пользователя.
+- Разделять три сущности: оплату тарифа Netthouse через NOWPayments, x402-оплату API-ресурса и комиссию Netthouse, которую продавец отдельно подтверждает своим кошельком.
+- Сначала надёжность, журналирование и сверка на Base/USDC; затем расширение сетей и сложные автоматизации.
+- Предупреждать о необратимости подтверждённых криптотранзакций и явно показывать сеть, asset, сумму, статус и адрес получателя перед подписью.

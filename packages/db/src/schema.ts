@@ -4,6 +4,7 @@ import {
   varchar,
   numeric,
   timestamp,
+  integer,
   index,
   jsonb,
   boolean,
@@ -42,7 +43,8 @@ export const accounts = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     orgId: uuid("org_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
     agentId: uuid("agent_id").references(() => agents.id, { onDelete: "set null" }),
-    currency: varchar("currency", { length: 3 }).notNull().default("USD"),
+    name: varchar("name", { length: 200 }),
+    currency: varchar("currency", { length: 10 }).notNull().default("USD"),
     balance: numeric("balance", { precision: 20, scale: 6 }).notNull().default("0"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -107,6 +109,34 @@ export const x402Payments = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("x402_payments_org_idx").on(t.orgId)]
+);
+export const x402PaymentEvents = pgTable(
+  "x402_payment_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id").references(() => organizations.id, { onDelete: "set null" }),
+    paymentId: uuid("payment_id").references(() => x402Payments.id, { onDelete: "set null" }),
+    attemptId: uuid("attempt_id").notNull(),
+    requestId: varchar("request_id", { length: 100 }),
+    eventType: varchar("event_type", { length: 100 }).notNull(),
+    severity: varchar("severity", { length: 20 }).notNull().default("info"),
+    network: varchar("network", { length: 50 }).notNull().default("base-sepolia"),
+    resource: varchar("resource", { length: 500 }).notNull(),
+    httpMethod: varchar("http_method", { length: 10 }).notNull().default("GET"),
+    amountRaw: numeric("amount_raw", { precision: 78, scale: 0 }),
+    payerAddress: varchar("payer_address", { length: 42 }),
+    payToAddress: varchar("pay_to_address", { length: 42 }),
+    txHash: varchar("tx_hash", { length: 66 }),
+    httpStatus: integer("http_status"),
+    safeErrorCode: varchar("safe_error_code", { length: 100 }),
+    metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("x402_events_org_created_idx").on(t.orgId, t.createdAt),
+    index("x402_events_attempt_created_idx").on(t.attemptId, t.createdAt),
+    index("x402_events_network_hash_idx").on(t.network, t.txHash),
+  ]
 );
 export const subscriptions = pgTable("subscriptions", {
   id: uuid("id").primaryKey().defaultRandom(),

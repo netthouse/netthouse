@@ -1,16 +1,16 @@
 import { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { db, getAccountBalance } from "@netthouse/db";
-import { accounts, organizations } from "@netthouse/db";
+import { accounts, agents, organizations } from "@netthouse/db";
 import { eq, and } from "drizzle-orm";
 import { requireClerkUser, requireOwnClerkOrg } from "../lib/auth.js";
 
 const createAccountSchema = z.object({
   orgId: z.string().uuid(),
+  name: z.string().trim().min(1).max(200).optional(),
   agentId: z.string().uuid().optional(),
-  currency: z.string().length(3).default("USD"),
-  balance: z.string().optional().default("0"),
-});
+  currency: z.string().trim().regex(/^[A-Za-z0-9]{1,10}$/).transform((value) => value.toUpperCase()).default("USD"),
+}).strict();
 
 export default async function accountRoutes(fastify: FastifyInstance) {
   
@@ -29,7 +29,19 @@ export default async function accountRoutes(fastify: FastifyInstance) {
 
     if (orgId) {
       await requireOwnClerkOrg(request, orgId);
-      const rows = await db.select().from(accounts).where(eq(accounts.orgId, orgId));
+      const rows = await db
+        .select({
+          id: accounts.id,
+          orgId: accounts.orgId,
+          agentId: accounts.agentId,
+          agentName: agents.name,
+          name: accounts.name,
+          currency: accounts.currency,
+          createdAt: accounts.createdAt,
+        })
+        .from(accounts)
+        .leftJoin(agents, and(eq(accounts.agentId, agents.id), eq(accounts.orgId, agents.orgId)))
+        .where(eq(accounts.orgId, orgId));
       return { accounts: await attachBalance(rows) };
     }
 
@@ -38,11 +50,14 @@ export default async function accountRoutes(fastify: FastifyInstance) {
         id: accounts.id,
         orgId: accounts.orgId,
         agentId: accounts.agentId,
+        agentName: agents.name,
+        name: accounts.name,
         currency: accounts.currency,
         createdAt: accounts.createdAt,
       })
       .from(accounts)
       .innerJoin(organizations, eq(accounts.orgId, organizations.id))
+      .leftJoin(agents, and(eq(accounts.agentId, agents.id), eq(accounts.orgId, agents.orgId)))
       .where(eq(organizations.clerkUserId, userId));
     return { accounts: await attachBalance(rows) };
   });
@@ -53,13 +68,19 @@ export default async function accountRoutes(fastify: FastifyInstance) {
     if (!parsed.success) {
       return reply.status(400).send({ error: "Validation failed", details: parsed.error.issues });
     }
-    const { orgId, agentId, currency, balance } = parsed.data;
+    const { orgId, name, agentId, currency } = parsed.data;
 
     // проверка: org принадлежит пользователю
     await requireOwnClerkOrg(request, orgId);
+    if (agentId) {
+      const [agent] = await db.select({ orgId: agents.orgId }).from(agents).where(eq(agents.id, agentId)).limit(1);
+      if (!agent || agent.orgId !== orgId) {
+        return reply.status(404).send({ error: "Agent not found in this organization" });
+      }
+    }
     const [newAccount] = await db
       .insert(accounts)
-      .values({ orgId, agentId, currency, balance })
+      .values({ orgId, name: name ?? `${currency} account`, agentId, currency, balance: "0" })
       .returning();
 
     return reply.status(201).send({ account: newAccount });

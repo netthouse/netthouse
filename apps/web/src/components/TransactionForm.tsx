@@ -5,6 +5,7 @@ import { useAuth } from "@clerk/nextjs";
 import { useRouter } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { getDictionary, type Locale } from "@/i18n/dictionaries";
+import { decimalToMicros, formatDecimal, microsToDecimal } from "@/lib/decimal";
 
 type Account = {
   id: string;
@@ -22,6 +23,15 @@ const emptyEntries = (): EntryDraft[] => [
   { accountId: "", direction: "debit", amount: "" },
   { accountId: "", direction: "credit", amount: "" },
 ];
+
+function tryAmountToMicros(value: string): bigint | null {
+  if (!value.trim()) return null;
+  try {
+    return decimalToMicros(value);
+  } catch {
+    return null;
+  }
+}
 
 export default function TransactionForm({
   userId,
@@ -83,16 +93,31 @@ export default function TransactionForm({
     setEntries((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const accountById = new Map(accounts.map((account) => [account.id, account]));
   const totals = entries.reduce(
     (acc, e) => {
-      const amt = Number(e.amount || 0);
-      if (e.direction === "debit") acc.debit += amt;
-      else acc.credit += amt;
+      const amount = tryAmountToMicros(e.amount);
+      if (amount === null) {
+        acc.valid = false;
+        return acc;
+      }
+      if (e.direction === "debit") acc.debit += amount;
+      else acc.credit += amount;
       return acc;
     },
-    { debit: 0, credit: 0 }
+    { debit: 0n, credit: 0n, valid: true }
   );
-  const balanced = totals.debit > 0 && Math.abs(totals.debit - totals.credit) < 0.000001;
+  const allEntriesValid = entries.every((entry) => {
+    const amount = tryAmountToMicros(entry.amount);
+    return accountById.has(entry.accountId) && amount !== null && amount > 0n;
+  });
+  const selectedCurrencies = new Set(
+    entries
+      .map((entry) => accountById.get(entry.accountId)?.currency)
+      .filter((currency): currency is string => Boolean(currency))
+  );
+  const sameCurrency = selectedCurrencies.size <= 1;
+  const balanced = totals.valid && allEntriesValid && sameCurrency && totals.debit > 0n && totals.debit === totals.credit;
 
   const handleSubmit = () => {
     setError(null);
@@ -105,17 +130,18 @@ export default function TransactionForm({
       return;
     }
     for (const e of entries) {
-      if (!e.accountId || !e.amount || Number(e.amount) <= 0) {
+      const amount = tryAmountToMicros(e.amount);
+      if (!accountById.has(e.accountId) || amount === null || amount <= 0n) {
         setError(tf.errEntry);
         return;
       }
     }
+    if (!sameCurrency) {
+      setError(tf.sameCurrencyRequired);
+      return;
+    }
     if (!balanced) {
-      setError(
-        locale === "ru"
-          ? `Дебет (${totals.debit.toFixed(2)}) должен равняться кредиту (${totals.credit.toFixed(2)})`
-          : `Debits (${totals.debit.toFixed(2)}) must equal credits (${totals.credit.toFixed(2)})`
-      );
+      setError(tf.errUnbalanced);
       return;
     }
         const submit = async () => {
@@ -187,7 +213,7 @@ export default function TransactionForm({
                   <option value="">{tf.select}</option>
                   {accounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
-                      {acc.currency} • {acc.id.slice(0, 8)}… ({Number(acc.balance).toFixed(2)})
+                      {acc.currency} • {acc.id.slice(0, 8)}… ({formatDecimal(acc.balance, locale)})
                     </option>
                   ))}
                 </select>
@@ -204,7 +230,7 @@ export default function TransactionForm({
                 <input
                   type="number"
                   min="0"
-                  step="0.01"
+                  step="0.000001"
                   value={entry.amount}
                   onChange={(e) => updateEntry(i, { amount: e.target.value })}
                   className="min-h-11 w-full rounded-md border border-slate-300 px-3 py-2 text-sm md:col-span-3 md:px-2"
@@ -226,10 +252,11 @@ export default function TransactionForm({
               {tf.addEntry}
             </button>
             <div className={balanced ? "text-green-600 font-medium" : "text-slate-500"}>
-              {tf.debit}: {totals.debit.toFixed(2)} / {tf.credit}: {totals.credit.toFixed(2)}
+              {tf.debit}: {formatDecimal(microsToDecimal(totals.debit), locale)} / {tf.credit}: {formatDecimal(microsToDecimal(totals.credit), locale)}
               {balanced ? " ✓" : ""}
             </div>
           </div>
+          {!sameCurrency && <div role="status" className="text-sm text-amber-700">{tf.sameCurrencyRequired}</div>}
 
           {error && <div className="text-sm text-red-600">{error}</div>}
 

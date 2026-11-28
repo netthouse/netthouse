@@ -15,7 +15,7 @@ import { requireClerkUser, requireOwnClerkOrg } from "../lib/auth.js";
 const transactionEntrySchema = z.object({
   accountId: z.string().uuid(),
   direction: z.enum(["debit", "credit"]),
-  amount: z.string().regex(/^\d+(\.\d+)?$/),
+  amount: z.string().regex(/^\d+(?:\.\d{1,6})?$/),
 });
 
 const createTransactionSchema = z.object({

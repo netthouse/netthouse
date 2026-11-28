@@ -50,6 +50,20 @@
       "when": 1795605315563,
       "tag": "0006_add_subscription_payment_ids",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795890963012,
+      "tag": "0007_add_x402_payment_events",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795892139047,
+      "tag": "0008_add_account_names_and_currency",
+      "breakpoints": true
     }
   ]
 }

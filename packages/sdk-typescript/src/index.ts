@@ -67,7 +67,10 @@ export class X402Client {
       return { response: first, paid: false };
     }
 
-    const body = (await first.json()) as { requirements?: PaymentRequirements[] | PaymentRequirements };
+    const body = (await first.json()) as {
+      requirements?: PaymentRequirements[] | PaymentRequirements;
+      attemptId?: string;
+    };
     const raw = body.requirements;
     if (!raw) {
       return { response: first, paid: false };
@@ -82,6 +85,7 @@ export class X402Client {
 
     const headers = new Headers(init?.headers);
     headers.set("X-PAYMENT", paymentHeader);
+    if (body.attemptId) headers.set("X-Netthouse-Attempt-Id", body.attemptId);
 
     const second = await fetch(url, { ...init, headers });
     return { response: second, paid: true, paymentHeader };

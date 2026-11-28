@@ -1,38 +1,35 @@
-import { FastifyRequest, FastifyReply } from "fastify";
+import { randomUUID } from "node:crypto";
+import type { FastifyReply, FastifyRequest } from "fastify";
+import { and, eq, gte } from "drizzle-orm";
 import { exact } from "x402/schemes";
 import type { PaymentRequirements } from "x402/types";
-import { db, x402Payments, organizations, subscriptions } from "@netthouse/db";
-import { eq } from "drizzle-orm";
+import {
+  db,
+  x402PaymentEvents,
+  x402Payments,
+  organizations,
+  subscriptions,
+} from "@netthouse/db";
 import * as facilitator from "../facilitator/index.js";
+import { writeX402Event, type X402EventInput } from "../lib/x402-events.js";
 
-// USDC адреса для разных сетей
 const USDC_ADDRESSES: Record<string, string> = {
   "base-sepolia": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-  "base": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+  base: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
 };
-
-// Поддерживаемые сети (подмножество union-типа Network из x402)
 const SUPPORTED_NETWORKS = ["base-sepolia", "base"] as const;
 type SupportedNetwork = (typeof SUPPORTED_NETWORKS)[number];
-
 const rawNetwork = process.env.X402_NETWORK ?? "base-sepolia";
-const NETWORK: SupportedNetwork = (
-  SUPPORTED_NETWORKS as readonly string[]
-).includes(rawNetwork)
+const NETWORK: SupportedNetwork = (SUPPORTED_NETWORKS as readonly string[]).includes(rawNetwork)
   ? (rawNetwork as SupportedNetwork)
   : "base-sepolia";
 const SELLER_ADDRESS = process.env.X402_SELLER_ADDRESS as string;
-const USDC_ADDRESS =
-  process.env.X402_USDC_ADDRESS ?? USDC_ADDRESSES[NETWORK] ?? "";
+const USDC_ADDRESS = process.env.X402_USDC_ADDRESS ?? USDC_ADDRESSES[NETWORK] ?? "";
+const ATTEMPT_HEADER = "x-netthouse-attempt-id";
+const ATTEMPT_TTL_MS = 10 * 60 * 1000;
 
-if (!USDC_ADDRESS) {
-  throw new Error(`USDC address not found for network "${NETWORK}"`);
-}
-
-if (!SELLER_ADDRESS) {
-  throw new Error("X402_SELLER_ADDRESS must be set in .env");
-}
-
+if (!USDC_ADDRESS) throw new Error(`USDC address not found for network "${NETWORK}"`);
+if (!SELLER_ADDRESS) throw new Error("X402_SELLER_ADDRESS must be set in .env");
 
 export interface X402Config {
   amount: string;
@@ -40,10 +37,20 @@ export interface X402Config {
   orgId?: string;
 }
 
-export function buildRequirements(
-  resource: string,
-  config: X402Config
-): PaymentRequirements {
+export interface X402PaymentContext {
+  attemptId: string;
+  orgId: string | null;
+  requestId: string;
+  network: string;
+  resource: string;
+  amount: string;
+  txHash: string;
+  fromAddress: string;
+  payToAddress: string;
+  paymentId?: string;
+}
+
+export function buildRequirements(resource: string, config: X402Config): PaymentRequirements {
   return {
     scheme: "exact",
     network: NETWORK,
@@ -54,18 +61,84 @@ export function buildRequirements(
     mimeType: "application/json",
     maxTimeoutSeconds: 60,
     asset: USDC_ADDRESS,
-       extra: {
-      name: NETWORK === "base" ? "USD Coin" : "USDC",
-      version: "2",
-    },
+    extra: { name: NETWORK === "base" ? "USD Coin" : "USDC", version: "2" },
   };
 }
+
+function eventResource(request: FastifyRequest): string {
+  return (request.url.split("?")[0] || "/").slice(0, 500);
+}
+
+async function resolveAttemptId(
+  request: FastifyRequest,
+  orgId: string | undefined,
+  resource: string,
+  amountRaw: string
+): Promise<string> {
+  const suppliedHeader = request.headers[ATTEMPT_HEADER];
+  const supplied = Array.isArray(suppliedHeader) ? suppliedHeader[0] : suppliedHeader;
+  if (!supplied || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(supplied) || !orgId) {
+    return randomUUID();
+  }
+
+  try {
+    const challenge = await db
+      .select({ id: x402PaymentEvents.id })
+      .from(x402PaymentEvents)
+      .where(
+        and(
+          eq(x402PaymentEvents.orgId, orgId),
+          eq(x402PaymentEvents.attemptId, supplied),
+          eq(x402PaymentEvents.eventType, "x402.challenge_issued"),
+          eq(x402PaymentEvents.resource, resource),
+          eq(x402PaymentEvents.network, NETWORK),
+          eq(x402PaymentEvents.amountRaw, amountRaw),
+          gte(x402PaymentEvents.createdAt, new Date(Date.now() - ATTEMPT_TTL_MS))
+        )
+      )
+      .limit(1);
+    if (!challenge.length) return randomUUID();
+
+    const used = await db
+      .select({ id: x402PaymentEvents.id })
+      .from(x402PaymentEvents)
+      .where(
+        and(
+          eq(x402PaymentEvents.orgId, orgId),
+          eq(x402PaymentEvents.attemptId, supplied),
+          eq(x402PaymentEvents.eventType, "x402.payload_received")
+        )
+      )
+      .limit(1);
+    return used.length ? randomUUID() : supplied;
+  } catch {
+    return randomUUID();
+  }
+}
+
+function eventBase(
+  request: FastifyRequest,
+  config: X402Config,
+  attemptId: string,
+  resource: string
+): Omit<X402EventInput, "eventType"> {
+  return {
+    orgId: config.orgId ?? null,
+    attemptId,
+    requestId: request.id,
+    network: NETWORK,
+    resource,
+    httpMethod: request.method,
+    amountRaw: config.amount,
+    payToAddress: SELLER_ADDRESS,
+  };
+}
+
 export async function x402Middleware(
   request: FastifyRequest,
   reply: FastifyReply,
   config: X402Config
 ): Promise<boolean> {
-    // Проверяем что организация не suspended
   if (config.orgId) {
     const org = await db
       .select({ isSuspended: organizations.isSuspended })
@@ -74,114 +147,240 @@ export async function x402Middleware(
       .limit(1);
 
     if (org.length > 0 && org[0]?.isSuspended) {
-      reply.status(403).send({
-        error: "Organization suspended",
-        message: "This seller is temporarily suspended and cannot accept payments",
-      });
+      reply.status(403).send({ error: "Organization suspended" });
       return false;
     }
   }
 
+  if (!/^\d+$/.test(config.amount) || BigInt(config.amount) <= 0n) {
+    request.log.error({ requestId: request.id }, "Invalid x402 amount configuration");
+    reply.status(500).send({ error: "Payment configuration unavailable" });
+    return false;
+  }
+
+  const resource = eventResource(request);
+  const requirements = buildRequirements(request.url, config);
   const paymentHeader = request.headers["x-payment"] as string | undefined;
 
-  const requirements = buildRequirements(request.url, config);
-
   if (!paymentHeader) {
+    const attemptId = randomUUID();
+    await writeX402Event({
+      ...eventBase(request, config, attemptId, resource),
+      eventType: "x402.challenge_issued",
+      severity: "info",
+      httpStatus: 402,
+    });
     reply
       .status(402)
       .header("X-PAYMENT-REQUIREMENTS", JSON.stringify(requirements))
+      .header("X-Netthouse-Attempt-Id", attemptId)
       .send({
         error: "Payment required",
         message: "Please provide X-PAYMENT header",
         requirements,
+        attemptId,
       });
     return false;
   }
 
+  const attemptId = await resolveAttemptId(request, config.orgId, resource, config.amount);
+  const base = eventBase(request, config, attemptId, resource);
+  await writeX402Event({ ...base, eventType: "x402.payload_received", severity: "info" });
+
+  let payerAddress: string | null = null;
   try {
     const payload = exact.evm.decodePayment(paymentHeader);
-     if (!payload || !payload.payload) {
-      reply.status(402).send({ error: "Invalid payment payload" });
+    if (!payload?.payload) {
+      await writeX402Event({
+        ...base,
+        eventType: "x402.payload_invalid",
+        severity: "warning",
+        safeErrorCode: "PAYLOAD_INVALID",
+        httpStatus: 402,
+      });
+      reply.status(402).send({ error: "Invalid payment payload", code: "PAYLOAD_INVALID" });
       return false;
     }
-    // Сужаем union-тип payload до EVM-варианта (Base Sepolia)
+
     const evmPayload = payload.payload as {
       authorization: { from: string; to: string; value: string };
     };
+    payerAddress = evmPayload.authorization.from;
+    const payerBase = { ...base, payerAddress };
 
-    // Верификация подписи через facilitator
-    const verification = await facilitator.verify(payload, requirements);
+    let verification;
+    try {
+      verification = await facilitator.verify(payload, requirements);
+    } catch {
+      await writeX402Event({
+        ...payerBase,
+        eventType: "x402.verification_failed",
+        severity: "warning",
+        safeErrorCode: "FACILITATOR_VERIFY_UNAVAILABLE",
+        httpStatus: 503,
+      });
+      reply.status(503).send({
+        error: "Payment verification is temporarily unavailable",
+        code: "FACILITATOR_VERIFY_UNAVAILABLE",
+      });
+      return false;
+    }
 
     if (!verification.isValid) {
-      reply.status(402).send({
-        error: "Invalid payment",
-        reason: verification.invalidReason,
+      await writeX402Event({
+        ...payerBase,
+        eventType: "x402.verification_failed",
+        severity: "warning",
+        safeErrorCode: "PAYMENT_NOT_VALID",
+        httpStatus: 402,
       });
+      reply.status(402).send({ error: "Invalid payment", code: "PAYMENT_NOT_VALID" });
       return false;
     }
 
-    // Проведение платежа через facilitator (он сам платит газ)
-    const settleResponse = await facilitator.settle(payload, requirements);
+    await writeX402Event({ ...payerBase, eventType: "x402.verified", severity: "success" });
+
+    // Load the fee policy before on-chain settlement. A DB failure here must not happen after a charge.
+    let feePercent = 10n;
+    if (config.orgId) {
+      try {
+        const sub = await db
+          .select({ tier: subscriptions.tier })
+          .from(subscriptions)
+          .where(eq(subscriptions.orgId, config.orgId))
+          .limit(1);
+        const tier = sub[0]?.tier ?? "free";
+        if (tier === "pro") feePercent = 5n;
+        else if (tier === "enterprise") feePercent = 2n;
+      } catch {
+        await writeX402Event({
+          ...payerBase,
+          eventType: "x402.fee_policy_unavailable",
+          severity: "error",
+          safeErrorCode: "FEE_POLICY_UNAVAILABLE",
+          httpStatus: 503,
+        });
+        reply.status(503).send({ error: "Payment is temporarily unavailable", code: "FEE_POLICY_UNAVAILABLE" });
+        return false;
+      }
+    }
+
+    await writeX402Event({ ...payerBase, eventType: "x402.settlement_started", severity: "info" });
+    let settleResponse;
+    try {
+      settleResponse = await facilitator.settle(payload, requirements);
+    } catch {
+      await writeX402Event({
+        ...payerBase,
+        eventType: "x402.settlement_failed",
+        severity: "critical",
+        safeErrorCode: "SETTLEMENT_STATUS_UNKNOWN",
+        httpStatus: 503,
+      });
+      reply.status(503).send({
+        error: "Settlement status could not be confirmed. Check the transaction before retrying.",
+        code: "SETTLEMENT_STATUS_UNKNOWN",
+      });
+      return false;
+    }
 
     if (!settleResponse.success) {
-      reply.status(402).send({
-        error: "Settlement failed",
-        reason: settleResponse.errorReason,
+      await writeX402Event({
+        ...payerBase,
+        eventType: "x402.settlement_failed",
+        severity: "error",
+        safeErrorCode: "SETTLEMENT_FAILED",
+        httpStatus: 402,
       });
+      reply.status(402).send({ error: "Settlement failed", code: "SETTLEMENT_FAILED" });
       return false;
     }
 
-        const txHash = settleResponse.transaction ?? "";
-
-    // Расчёт комиссии по тарифу организации (Free=10%, Pro=5%, Enterprise=2%)
-    let feePercent = BigInt(10);
-    if (config.orgId) {
-      const sub = await db
-        .select({ tier: subscriptions.tier })
-        .from(subscriptions)
-        .where(eq(subscriptions.orgId, config.orgId))
-        .limit(1);
-            const tier = sub[0]?.tier ?? "free";
-      if (tier === "pro") feePercent = BigInt(5);
-      else if (tier === "enterprise") feePercent = BigInt(2);
-    }
-
+    const txHash = settleResponse.transaction ?? "";
     const totalAmount = BigInt(config.amount);
-    const feeAmount = (totalAmount * feePercent) / BigInt(100);
+    const feeAmount = (totalAmount * feePercent) / 100n;
     const sellerAmount = totalAmount - feeAmount;
+    let paymentId: string | undefined;
 
-    // Записываем платёж в БД
-    try {
-      await db.insert(x402Payments).values({
-        orgId: config.orgId ?? null,
-        txHash,
-        fromAddress: evmPayload.authorization.from,
-        toAddress: requirements.payTo,
-        amount: config.amount,
-        feeAmount: feeAmount.toString(),
-        feeAddress: process.env.NETTHOUSE_FEE_ADDRESS ?? "",
-        sellerAmount: sellerAmount.toString(),
-        network: NETWORK,
-        resource: requirements.resource,
-        description: config.description,
-      });
-    } catch (err) {
-      console.error("Failed to persist x402 payment:", err);
+    if (txHash) {
+      try {
+        const [saved] = await db
+          .insert(x402Payments)
+          .values({
+            orgId: config.orgId ?? null,
+            txHash,
+            fromAddress: payerAddress,
+            toAddress: requirements.payTo,
+            amount: config.amount,
+            feeAmount: feeAmount.toString(),
+            feeAddress: process.env.NETTHOUSE_FEE_ADDRESS ?? "",
+            sellerAmount: sellerAmount.toString(),
+            network: NETWORK,
+            resource: requirements.resource,
+            description: config.description,
+          })
+          .returning({ id: x402Payments.id });
+        paymentId = saved?.id;
+      } catch {
+        // A duplicate callback/retry may refer to a payment already recorded.
+        try {
+          const [existing] = await db
+            .select({ id: x402Payments.id, orgId: x402Payments.orgId })
+            .from(x402Payments)
+            .where(eq(x402Payments.txHash, txHash))
+            .limit(1);
+          if (existing && existing.orgId === (config.orgId ?? null)) paymentId = existing.id;
+        } catch {
+          // Keep serving the already-settled request; the event below will surface reconciliation.
+        }
+      }
     }
 
-    (request as any).x402Payment = {
-      payload,
-      txHash,
-      amount: config.amount,
-      fromAddress: evmPayload.authorization.from,
-    };
+    if (!paymentId) {
+      await writeX402Event({
+        ...payerBase,
+        eventType: "x402.recording_failed",
+        severity: "critical",
+        safeErrorCode: txHash ? "PAYMENT_RECORD_PERSIST_FAILED" : "SETTLEMENT_HASH_MISSING",
+        txHash: txHash || null,
+        metadata: { settlementSucceeded: true },
+      });
+    } else {
+      await writeX402Event({
+        ...payerBase,
+        paymentId,
+        eventType: "x402.settled",
+        severity: "success",
+        txHash,
+        metadata: { feeRateBps: Number(feePercent * 100n) },
+      });
+    }
 
+    const paymentContext: X402PaymentContext = {
+      attemptId,
+      orgId: config.orgId ?? null,
+      requestId: request.id,
+      network: NETWORK,
+      resource,
+      amount: config.amount,
+      txHash,
+      fromAddress: payerAddress,
+      payToAddress: requirements.payTo,
+      ...(paymentId ? { paymentId } : {}),
+    };
+    (request as FastifyRequest & { x402Payment?: X402PaymentContext }).x402Payment = paymentContext;
     return true;
-  } catch (err) {
-    reply.status(402).send({
-      error: "Payment verification failed",
-      message: err instanceof Error ? err.message : "Unknown error",
+  } catch {
+    await writeX402Event({
+      ...base,
+      payerAddress,
+      eventType: "x402.processing_failed",
+      severity: "error",
+      safeErrorCode: "PAYMENT_PROCESSING_FAILED",
+      httpStatus: 503,
     });
+    request.log.error({ requestId: request.id, attemptId }, "x402 payment processing failed");
+    reply.status(503).send({ error: "Payment processing failed", code: "PAYMENT_PROCESSING_FAILED" });
     return false;
   }
 }

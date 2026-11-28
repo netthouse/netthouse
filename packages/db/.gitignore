@@ -1,3 +1,9 @@
 .env
 node_modules/
-drizzle/
+drizzle/*
+!drizzle/*.sql
+!drizzle/meta/
+drizzle/meta/*
+!drizzle/meta/_journal.json
+!drizzle/meta/0007_snapshot.json
+!drizzle/meta/0008_snapshot.json
