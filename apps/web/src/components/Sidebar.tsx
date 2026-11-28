@@ -36,7 +36,7 @@ export default function Sidebar({
   ];
 
   return (
-    <aside className="hidden h-full min-h-0 w-64 shrink-0 flex-col overflow-y-auto bg-slate-900 p-4 text-white md:flex">
+    <aside className="hidden h-dvh min-h-0 w-64 shrink-0 flex-col overflow-y-auto bg-slate-900 p-4 text-white md:flex">
       <div className="mb-6">
         <img src="/netthouse-horizontal-white.svg" alt="Netthouse" className="h-8 w-auto" />
         <p className="text-xs text-slate-400 mt-1">{t.tagline}</p>
