@@ -1,13 +1,50 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import Fastify from "fastify";
+
+const { mockQueryResult } = vi.hoisted(() => ({
+  mockQueryResult: vi.fn(),
+}));
+
+// This route test must stay isolated: no Postgres connection is needed.
+vi.mock("@netthouse/db", () => ({
+  db: {
+    select: vi.fn(() => ({
+      from: vi.fn(() => ({
+        where: vi.fn(() => mockQueryResult()),
+      })),
+    })),
+  },
+  organizations: { id: {}, isSuspended: {} },
+  x402PaymentEvents: {},
+  x402Payments: {},
+  subscriptions: {},
+}));
+
+// The route only needs to construct this expression; the mock DB ignores it.
+vi.mock("drizzle-orm", () => ({
+  eq: vi.fn((column, value) => ({ column, value })),
+  and: vi.fn((...conditions) => conditions),
+  gte: vi.fn((column, value) => ({ column, value })),
+}));
+
 import discoverRoutes from "../src/routes/discover.js";
 
-describe("GET /discover", () => {
-  it("returns catalog with x402 spec structure", async () => {
-    const app = Fastify();
-    await app.register(discoverRoutes);
+const CATALOG_ORG_ID = "95f60a9c-6f41-48b2-87fe-b13f9ee61871";
 
-    const res = await app.inject({ method: "GET", url: "/discover" });
+async function getDiscover() {
+  const app = Fastify();
+  await app.register(discoverRoutes);
+  return app.inject({ method: "GET", url: "/discover" });
+}
+
+describe("GET /discover", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockQueryResult.mockResolvedValue([]);
+  });
+
+  it("returns catalog with x402 spec structure", async () => {
+    const res = await getDiscover();
     expect(res.statusCode).toBe(200);
 
     const body = JSON.parse(res.payload) as {
@@ -28,7 +65,6 @@ describe("GET /discover", () => {
       pagination: { limit: number; offset: number; total: number };
     };
 
-    // Корневая структура
     expect(body.x402Version).toBe(1);
     expect(Array.isArray(body.items)).toBe(true);
     expect(body.items.length).toBeGreaterThan(0);
@@ -37,16 +73,14 @@ describe("GET /discover", () => {
       total: body.items.length,
     });
 
-    // Первый ресурс
     const first = body.items[0];
     expect(first.resource).toBe("/premium/data");
     expect(first.type).toBe("http");
     expect(first.x402Version).toBe(1);
     expect(first.lastUpdated).toMatch(/^\d{4}-\d{2}-\d{2}T/);
 
-    // Requirements в accepts
-    expect(first.accepts.length).toBe(1);
     const req = first.accepts[0];
+    expect(first.accepts).toHaveLength(1);
     expect(req.scheme).toBe("exact");
     expect(req.network).toBe("base-sepolia");
     expect(req.payTo).toMatch(/^0x[a-fA-F0-9]{40}$/);
@@ -54,17 +88,24 @@ describe("GET /discover", () => {
     expect(req.asset).toMatch(/^0x[a-fA-F0-9]{40}$/);
   });
 
-  it("includes USDC asset address from base-sepolia", async () => {
-    const app = Fastify();
-    await app.register(discoverRoutes);
-
-    const res = await app.inject({ method: "GET", url: "/discover" });
+  it("includes the Base Sepolia USDC asset address", async () => {
+    const res = await getDiscover();
     const { items } = JSON.parse(res.payload);
     const asset = items[0].accepts[0].asset;
 
-    // Официальный USDC на Base Sepolia
     expect(asset.toLowerCase()).toBe(
       "0x036CbD53842c5426634e7929541eC2318f3dCF7e".toLowerCase()
     );
+  });
+
+  it("omits resources owned by a suspended organization", async () => {
+    mockQueryResult.mockResolvedValue([{ id: CATALOG_ORG_ID }]);
+
+    const res = await getDiscover();
+    const body = JSON.parse(res.payload);
+
+    expect(res.statusCode).toBe(200);
+    expect(body.items).toHaveLength(0);
+    expect(body.pagination).toMatchObject({ limit: 0, offset: 0, total: 0 });
   });
 });

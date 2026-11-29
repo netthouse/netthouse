@@ -2,21 +2,20 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // Мокаем модули до импорта middleware
 vi.mock("@netthouse/db", () => ({
-  db: {
-    insert: vi.fn(() => ({ values: vi.fn() })),
-  },
+  db: {},
+  x402PaymentEvents: {},
   x402Payments: {},
+  organizations: {},
+  subscriptions: {},
 }));
 
-vi.mock("x402/verify", () => ({
-  useFacilitator: () => ({
-    verify: vi.fn(),
-    settle: vi.fn(),
-  }),
+vi.mock("../src/facilitator/index.js", () => ({
+  verify: vi.fn(),
+  settle: vi.fn(),
 }));
 
-vi.mock("../src/middleware/auth.js", () => ({
-  requireAuth: vi.fn(),
+vi.mock("../src/lib/x402-events.js", () => ({
+  writeX402Event: vi.fn(),
 }));
 
 
