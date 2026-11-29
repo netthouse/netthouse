@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { FastifyInstance } from "fastify";
-import { and, eq, or } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db, subscriptions, organizations } from "@netthouse/db";
 import { requireOwnClerkOrg } from "../lib/auth.js";
 
@@ -125,10 +125,13 @@ export default async function billingRoutes(fastify: FastifyInstance) {
       return reply.status(400).send({ error: "Invalid Netthouse order" });
     }
 
-    const [sub] = await db.select().from(subscriptions).where(
-      or(eq(subscriptions.providerPaymentId, paymentId), eq(subscriptions.providerOrderId, orderId))
-    ).limit(1);
+    const [sub] = await db
+      .select()
+      .from(subscriptions)
+      .where(eq(subscriptions.providerOrderId, orderId))
+      .limit(1);
     if (!sub) return reply.status(404).send({ error: "Subscription payment not found" });
+    if (sub.orgId !== orgId) return reply.status(404).send({ error: "Subscription payment not found" });
     if (
       payCurrency !== NOWPAYMENTS_CURRENCY ||
       !Number.isFinite(priceAmount) ||
@@ -136,6 +139,9 @@ export default async function billingRoutes(fastify: FastifyInstance) {
     ) {
       return reply.status(400).send({ error: "Payment currency or amount does not match the order" });
     }
+
+    // A finished callback may be delivered more than once. Never re-extend or downgrade an already active order.
+    if (sub.status === "active") return { received: true };
 
     const successful = status === "finished";
     const terminalFailure = status === "failed" || status === "refunded" || status === "expired";
@@ -147,7 +153,12 @@ export default async function billingRoutes(fastify: FastifyInstance) {
       tier: successful ? tier : sub.tier,
       currentPeriodEnd: successful ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) : sub.currentPeriodEnd,
       updatedAt: new Date(),
-    }).where(and(eq(subscriptions.id, sub.id), eq(subscriptions.providerOrderId, orderId)));
+    }).where(and(
+      eq(subscriptions.id, sub.id),
+      eq(subscriptions.orgId, orgId),
+      eq(subscriptions.providerOrderId, orderId),
+      eq(subscriptions.status, sub.status)
+    ));
 
     return { received: true };
   });
