@@ -48,7 +48,7 @@ export default function Sidebar({
         <LanguageSwitcher locale={locale} />
       </div>
 
-      <nav className="space-y-1 flex-1">
+      <nav className="min-h-0 flex-1 overflow-y-auto space-y-1">
         {navItems.map((item) => {
           const isActive =
             item.href === "/"
@@ -70,7 +70,7 @@ export default function Sidebar({
         })}
       </nav>
 
-      <div className="pt-4 border-t border-slate-700">
+      <div className="shrink-0 pt-4 border-t border-slate-700">
         {user && (
           <div className="mb-3 px-3">
             <p className="text-sm font-medium truncate">
