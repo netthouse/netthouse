@@ -15,6 +15,7 @@ vi.mock("../src/facilitator/index.js", () => ({
 }));
 
 vi.mock("../src/lib/x402-events.js", () => ({
+  claimX402Settlement: vi.fn().mockResolvedValue("claimed"),
   writeX402Event: vi.fn(),
 }));
 

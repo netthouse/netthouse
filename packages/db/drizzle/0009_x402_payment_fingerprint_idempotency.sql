@@ -1,0 +1,2 @@
+ALTER TABLE "x402_payment_events" ADD COLUMN "payment_fingerprint" varchar(64);--> statement-breakpoint
+CREATE UNIQUE INDEX "x402_events_payment_fingerprint_unique" ON "x402_payment_events" USING btree ("payment_fingerprint");

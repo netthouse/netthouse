@@ -6,6 +6,7 @@ import {
   timestamp,
   integer,
   index,
+  uniqueIndex,
   jsonb,
   boolean,
   unique,
@@ -117,6 +118,7 @@ export const x402PaymentEvents = pgTable(
     orgId: uuid("org_id").references(() => organizations.id, { onDelete: "set null" }),
     paymentId: uuid("payment_id").references(() => x402Payments.id, { onDelete: "set null" }),
     attemptId: uuid("attempt_id").notNull(),
+    paymentFingerprint: varchar("payment_fingerprint", { length: 64 }),
     requestId: varchar("request_id", { length: 100 }),
     eventType: varchar("event_type", { length: 100 }).notNull(),
     severity: varchar("severity", { length: 20 }).notNull().default("info"),
@@ -136,6 +138,7 @@ export const x402PaymentEvents = pgTable(
     index("x402_events_org_created_idx").on(t.orgId, t.createdAt),
     index("x402_events_attempt_created_idx").on(t.attemptId, t.createdAt),
     index("x402_events_network_hash_idx").on(t.network, t.txHash),
+    uniqueIndex("x402_events_payment_fingerprint_unique").on(t.paymentFingerprint),
   ]
 );
 export const subscriptions = pgTable("subscriptions", {

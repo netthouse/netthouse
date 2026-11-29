@@ -64,6 +64,13 @@
       "when": 1795892139047,
       "tag": "0008_add_account_names_and_currency",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795957003017,
+      "tag": "0009_x402_payment_fingerprint_idempotency",
+      "breakpoints": true
     }
   ]
 }

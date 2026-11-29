@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { and, eq, gte } from "drizzle-orm";
 import { exact } from "x402/schemes";
@@ -11,7 +11,11 @@ import {
   subscriptions,
 } from "@netthouse/db";
 import * as facilitator from "../facilitator/index.js";
-import { writeX402Event, type X402EventInput } from "../lib/x402-events.js";
+import {
+  claimX402Settlement,
+  writeX402Event,
+  type X402EventInput,
+} from "../lib/x402-events.js";
 
 const USDC_ADDRESSES: Record<string, string> = {
   "base-sepolia": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
@@ -67,6 +71,52 @@ export function buildRequirements(resource: string, config: X402Config): Payment
 
 function eventResource(request: FastifyRequest): string {
   return (request.url.split("?")[0] || "/").slice(0, 500);
+}
+
+function normalizeAddress(value: string): string {
+  if (!/^0x[a-f0-9]{40}$/i.test(value)) throw new TypeError("Invalid payment address");
+  return value.toLowerCase();
+}
+
+function normalizeUint(value: string): string {
+  const normalized = BigInt(value);
+  if (normalized < 0n) throw new TypeError("Invalid payment integer");
+  return normalized.toString();
+}
+
+function normalizeNonce(value: string): string {
+  const raw = value.replace(/^0x/i, "").toLowerCase();
+  if (!/^[a-f0-9]{1,64}$/.test(raw)) throw new TypeError("Invalid payment nonce");
+  return raw.padStart(64, "0");
+}
+
+function fingerprintPaymentPayload(payload: unknown, requirements: PaymentRequirements): string {
+  const authorization = (payload as {
+    payload?: {
+      authorization?: {
+        from: string;
+        to: string;
+        value: string;
+        validAfter: string;
+        validBefore: string;
+        nonce: string;
+      };
+    };
+  })?.payload?.authorization;
+  if (!authorization) throw new TypeError("Missing EVM payment authorization");
+
+  return createHash("sha256")
+    .update([
+      requirements.network.toLowerCase(),
+      normalizeAddress(requirements.asset),
+      normalizeAddress(authorization.from),
+      normalizeAddress(authorization.to),
+      normalizeUint(authorization.value),
+      normalizeUint(authorization.validAfter),
+      normalizeUint(authorization.validBefore),
+      normalizeNonce(authorization.nonce),
+    ].join("\0"))
+    .digest("hex");
 }
 
 async function resolveAttemptId(
@@ -202,6 +252,7 @@ export async function x402Middleware(
       return false;
     }
 
+    const paymentFingerprint = fingerprintPaymentPayload(payload, requirements);
     const evmPayload = payload.payload as {
       authorization: { from: string; to: string; value: string };
     };
@@ -265,7 +316,33 @@ export async function x402Middleware(
       }
     }
 
-    await writeX402Event({ ...payerBase, eventType: "x402.settlement_started", severity: "info" });
+    const claimResult = await claimX402Settlement(
+      { ...payerBase, eventType: "x402.settlement_started", severity: "info" },
+      paymentFingerprint
+    );
+    if (claimResult === "unavailable") {
+      await writeX402Event({
+        ...payerBase,
+        eventType: "x402.settlement_claim_failed",
+        severity: "critical",
+        safeErrorCode: "SETTLEMENT_CLAIM_UNAVAILABLE",
+        httpStatus: 503,
+      });
+      reply.status(503).send({ error: "Payment is temporarily unavailable", code: "SETTLEMENT_CLAIM_UNAVAILABLE" });
+      return false;
+    }
+    if (claimResult === "duplicate") {
+      await writeX402Event({
+        ...payerBase,
+        eventType: "x402.duplicate_payload",
+        severity: "warning",
+        safeErrorCode: "PAYMENT_PAYLOAD_ALREADY_USED",
+        httpStatus: 409,
+      });
+      reply.status(409).send({ error: "Payment payload already processed or in progress", code: "PAYMENT_PAYLOAD_ALREADY_USED" });
+      return false;
+    }
+
     let settleResponse;
     try {
       settleResponse = await facilitator.settle(payload, requirements);
