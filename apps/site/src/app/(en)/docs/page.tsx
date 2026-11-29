@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { makeSeoMetadata } from "@/lib/seo-metadata";
 
 const API = "https://api.netthouse.com";
 
@@ -14,6 +15,8 @@ function Code({ children, lang = "bash" }: { children: string; lang?: string }) 
     </div>
   );
 }
+
+export const metadata = makeSeoMetadata("docs", "en");
 
 export default function DocsPage() {
   return (

@@ -11,6 +11,10 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Netthouse - Dashboard",
   description: "AI Agent Payments Platform",
+  robots: {
+    index: false,
+    follow: false,
+  },
   icons: {
     icon: "/favicon.svg",
   },

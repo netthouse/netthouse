@@ -1,17 +1,16 @@
-﻿export const dynamic = "force-dynamic";
+﻿import { makeSeoMetadata } from "@/lib/seo-metadata";
+
+export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-export const metadata = {
-  title: "Netthouse — платёжная инфраструктура для AI-агентов",
-  description: "Двойная запись, x402 HTTP-платежи и автоматический клиринг для автономных агентов.",
-};
+export const metadata = makeSeoMetadata("home", "ru");
 
 export default function HomePageRU() {
   return (
     <div className="min-h-screen bg-gradient-to-b from-slate-50 to-white">
       <header className="border-b border-slate-200 bg-white/80 backdrop-blur sticky top-0 z-10">
         <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
-           <a href="/" className="flex items-center">
+           <a href="/ru" className="flex items-center">
             <img src="/netthouse-horizontal-color.svg" alt="Netthouse" className="h-8 w-auto" />
           </a>
           <nav className="hidden md:flex gap-8 text-sm">

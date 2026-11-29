@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { makeSeoMetadata } from "@/lib/seo-metadata";
 
 const API = "https://api.netthouse.com";
 
@@ -15,10 +16,7 @@ function Code({ children, lang = "bash" }: { children: string; lang?: string }) 
   );
 }
 
-export const metadata = {
-  title: "Netthouse — Документация",
-  description: "Руководство по интеграции x402-платежей для AI-агентов. TypeScript, Python, curl.",
-};
+export const metadata = makeSeoMetadata("docs", "ru");
 export const revalidate = 0;
 export default function DocsPageRU() {
   return (
