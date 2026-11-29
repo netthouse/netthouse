@@ -71,6 +71,13 @@
       "when": 1795957003017,
       "tag": "0009_x402_payment_fingerprint_idempotency",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795962997422,
+      "tag": "0010_add_x402_commission_settlements",
+      "breakpoints": true
     }
   ]
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 type EvmWalletProvider = {
   isMetaMask?: boolean;
@@ -16,6 +16,7 @@ declare global {
 
 const USDC_BASE = "0x833589fCD6eDb6E08f4c7C32D4F71b54bdA02913";
 const BASE_CHAIN_ID = "0x2105";
+const TX_HASH_RE = /^0x[a-fA-F0-9]{64}$/;
 
 function getWalletProvider(): EvmWalletProvider | null {
   if (typeof window === "undefined" || !window.ethereum) return null;
@@ -35,12 +36,16 @@ function toUsdcRaw(amount: string): bigint {
 }
 
 export default function PayCommissionButton({
+  orgId,
+  paymentIds,
   feeAddress,
   amountUsdc,
   sellerAddress,
   label,
   locale,
 }: {
+  orgId: string;
+  paymentIds: string[];
   feeAddress: string;
   amountUsdc: string;
   sellerAddress: string;
@@ -48,34 +53,99 @@ export default function PayCommissionButton({
   locale: string;
 }) {
   const router = useRouter();
-  const [state, setState] = useState<"idle" | "paying" | "done" | "error">("idle");
+  const [state, setState] = useState<"idle" | "paying" | "recording" | "needs-recording" | "done" | "error">("idle");
   const [message, setMessage] = useState("");
   const [walletMissing, setWalletMissing] = useState(false);
+  const [pendingTxHash, setPendingTxHash] = useState<string | null>(null);
+  const [storageReady, setStorageReady] = useState(false);
+  const storageKey = `netthouse:commission:${orgId}:${sellerAddress.toLowerCase()}`;
 
   const L = locale === "ru"
     ? {
         paying: "Оплачиваем... Подтвердите транзакцию в MetaMask",
-        done: "Оплачено! Обновляем...",
+        recording: "Проверяем перевод в Base и записываем результат...",
+        done: "Перевод проверен и учтён. Обновляем...",
+        pending: "Транзакция уже отправлена, но её учёт не подтверждён. Не отправляйте новый перевод — повторите проверку этой же транзакции.",
+        retry: "Повторить проверку транзакции",
         noWallet: "Кошелёк не подключён в этом браузере. Откройте страницу внутри приложения MetaMask.",
         openWallet: "Открыть эту страницу в MetaMask",
         cancelled: "Оплата отменена в кошельке.",
         error: "Ошибка: ",
+        txHash: "Хеш отправленной транзакции:",
       }
     : {
         paying: "Paying... Confirm the transaction in MetaMask",
-        done: "Paid! Refreshing...",
+        recording: "Verifying the Base transfer and recording it...",
+        done: "Transfer verified and recorded. Refreshing...",
+        pending: "The transaction was sent, but recording is not confirmed. Do not send another transfer; retry verification of this same transaction.",
+        retry: "Retry transaction verification",
         noWallet: "No wallet is injected into this browser. Open this page inside the MetaMask app.",
         openWallet: "Open this page in MetaMask",
         cancelled: "Payment was cancelled in the wallet.",
         error: "Error: ",
+        txHash: "Submitted transaction hash:",
       };
+
+  useEffect(() => {
+    try {
+      const stored = window.sessionStorage.getItem(storageKey);
+      if (stored && TX_HASH_RE.test(stored)) {
+        setPendingTxHash(stored);
+        setState("needs-recording");
+        setMessage(L.pending);
+      }
+    } catch {
+      // Continue without persistent retry state when storage is unavailable.
+    } finally {
+      setStorageReady(true);
+    }
+  }, [storageKey, locale]);
 
   function openInMetaMask() {
     const dappUrl = `${window.location.host}${window.location.pathname}`;
     window.location.assign(`https://metamask.app.link/dapp/${dappUrl}`);
   }
 
+  async function recordCommission(txHash: string) {
+    setState("recording");
+    setMessage(L.recording);
+    setWalletMissing(false);
+
+    try {
+      const res = await fetch("/api/commission/mark-paid", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ orgId, sellerAddress, paymentTxHash: txHash, paymentIds }),
+      });
+      const result = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        setState("needs-recording");
+        setMessage(`${L.pending} ${result.error ?? result.code ?? `HTTP ${res.status}`}`);
+        return;
+      }
+
+      try {
+        window.sessionStorage.removeItem(storageKey);
+      } catch {
+        // The server has recorded the payout; storage cleanup is best-effort.
+      }
+      setPendingTxHash(null);
+      setState("done");
+      setMessage(L.done);
+      setTimeout(() => router.refresh(), 1500);
+    } catch (err) {
+      setState("needs-recording");
+      setMessage(`${L.pending} ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   async function pay() {
+    if (pendingTxHash) {
+      await recordCommission(pendingTxHash);
+      return;
+    }
+
     const wallet = getWalletProvider();
     if (!wallet) {
       setWalletMissing(true);
@@ -85,6 +155,7 @@ export default function PayCommissionButton({
     }
 
     setWalletMissing(false);
+    let submittedTxHash: string | null = null;
     try {
       setState("paying");
       setMessage(L.paying);
@@ -123,26 +194,28 @@ export default function PayCommissionButton({
         feeAddress.toLowerCase().replace("0x", "").padStart(64, "0") +
         amountRaw.toString(16).padStart(64, "0");
 
-      const txHash = await wallet.request({
+      submittedTxHash = await wallet.request({
         method: "eth_sendTransaction",
         params: [{ from, to: USDC_BASE, data }],
       }) as string;
-
-      const res = await fetch("/api/commission/mark-paid", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sellerAddress, paymentTxHash: txHash }),
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error ?? "mark-paid failed");
+      if (!TX_HASH_RE.test(submittedTxHash)) {
+        throw new Error("Wallet returned an invalid transaction hash; check the wallet before retrying");
       }
 
-      setState("done");
-      setMessage(L.done);
-      setTimeout(() => router.refresh(), 1500);
+      setPendingTxHash(submittedTxHash);
+      try {
+        window.sessionStorage.setItem(storageKey, submittedTxHash);
+      } catch {
+        // Keep the hash in component state even if sessionStorage is unavailable.
+      }
+      await recordCommission(submittedTxHash);
     } catch (err: any) {
+      if (submittedTxHash) {
+        setPendingTxHash(submittedTxHash);
+        setState("needs-recording");
+        setMessage(`${L.pending} ${err?.message ?? String(err)}`);
+        return;
+      }
       if (err?.code === 4001 || /user rejected|user denied/i.test(err?.message ?? "")) {
         setState("idle");
         setMessage(L.cancelled);
@@ -153,21 +226,35 @@ export default function PayCommissionButton({
     }
   }
 
+  const busy = state === "paying" || state === "recording";
+  const buttonLabel = pendingTxHash
+    ? L.retry
+    : state === "paying"
+      ? L.paying
+      : state === "recording"
+        ? L.recording
+        : label;
+
   return (
     <div className="mt-4 w-full sm:w-auto">
       <button
         type="button"
         onClick={pay}
-        disabled={state === "paying"}
+        disabled={busy || !storageReady || paymentIds.length === 0 || !orgId}
         className="min-h-11 w-full rounded bg-blue-600 px-6 py-2 text-white hover:bg-blue-700 disabled:opacity-50 sm:w-auto"
       >
-        {state === "paying" ? L.paying : label}
+        {buttonLabel}
       </button>
-      {message && state !== "paying" && (
+      {message && !busy && (
         <div className="mt-2 space-y-2">
-          <p className={`break-words text-sm ${state === "error" ? "text-red-600" : "text-green-600"}`} role="status">
+          <p className={`break-words text-sm ${state === "error" ? "text-red-600" : state === "needs-recording" ? "text-amber-700" : "text-green-600"}`} role="status">
             {message}
           </p>
+          {pendingTxHash && (
+            <p className="break-all font-mono text-xs text-slate-600">
+              {L.txHash} {pendingTxHash}
+            </p>
+          )}
           {walletMissing && (
             <button
               type="button"

@@ -111,6 +111,24 @@ export const x402Payments = pgTable(
   },
   (t) => [index("x402_payments_org_idx").on(t.orgId)]
 );
+export const x402CommissionSettlements = pgTable(
+  "x402_commission_settlements",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    txHash: varchar("tx_hash", { length: 66 }).notNull(),
+    // Preserve the historical tenant ID and tx-hash uniqueness after organization deletion.
+    orgId: uuid("org_id").notNull(),
+    sellerAddress: varchar("seller_address", { length: 42 }).notNull(),
+    feeAddress: varchar("fee_address", { length: 42 }).notNull(),
+    amountRaw: numeric("amount_raw", { precision: 78, scale: 0 }).notNull(),
+    paymentIds: jsonb("payment_ids").$type<string[]>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("x402_commission_settlements_tx_hash_unique").on(t.txHash),
+    index("x402_commission_settlements_org_created_idx").on(t.orgId, t.createdAt),
+  ]
+);
 export const x402PaymentEvents = pgTable(
   "x402_payment_events",
   {

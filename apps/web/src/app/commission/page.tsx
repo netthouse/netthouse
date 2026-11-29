@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { auth } from "@clerk/nextjs/server";
 import { getDictionary } from "@/i18n/dictionaries";
+import { getCurrentOrg, getOrgsForUser } from "@/lib/org";
 import PayCommissionButton from "@/components/PayCommissionButton";
 import CopyButton from "@/components/CopyButton";
 
@@ -9,6 +10,7 @@ const NETTHOUSE_FEE_ADDRESS =
   process.env.NEXT_PUBLIC_FEE_ADDRESS ?? "0x695B93A45e996A6bc8fee792503ee49c9a89B23d";
 
 type CommissionTx = {
+  id: string;
   tx_hash: string;
   from_address: string;
   amount: string;
@@ -18,7 +20,9 @@ type CommissionTx = {
 };
 
 type CommissionData = {
+  orgId: string;
   sellerAddress: string;
+  feeAddress: string | null;
   totalUnpaid: string;
   count: number;
   transactions: CommissionTx[];
@@ -35,18 +39,26 @@ export default async function CommissionPage() {
     return <div className="p-4 text-slate-500 sm:p-8">{t.common.notSignedIn}</div>;
   }
 
-  // TODO: load sellerAddress from the selected organization profile.
+  const orgs = await getOrgsForUser();
+  const currentOrg = await getCurrentOrg(orgs);
   const sellerAddress = "0x9CeceD626E30b60AaFDe7DFa65b6B4BD4c674a64";
   const token = await getToken();
-  const res = await fetch(`${API_URL}/commission/${sellerAddress}`, {
-    cache: "no-store",
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const res = currentOrg && token
+    ? await fetch(`${API_URL}/commission/${sellerAddress}?orgId=${encodeURIComponent(currentOrg.id)}`, {
+        cache: "no-store",
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    : null;
 
   let data: CommissionData | null = null;
-  if (res.ok) data = await res.json();
+  if (res?.ok) data = await res.json();
 
-  const formatUsdc = (amount: string) => (Number(amount) / 1_000_000).toFixed(6);
+  const formatUsdc = (amount: string) => {
+    if (!/^\d+(?:\.0+)?$/.test(amount)) throw new Error("Invalid stored USDC amount");
+    const raw = BigInt(amount.split(".")[0] ?? "0");
+    return `${raw / 1_000_000n}.${(raw % 1_000_000n).toString().padStart(6, "0")}`;
+  };
+  const feeAddress = data?.feeAddress ?? NETTHOUSE_FEE_ADDRESS;
   const basescanUrl = (tx: string) => `https://basescan.org/tx/${tx}`;
 
   return (
@@ -72,13 +84,15 @@ export default async function CommissionPage() {
             <div>
               <p className="mb-2 text-sm text-slate-500">{tc.payTo}</p>
               <div className="flex min-w-0 items-center gap-2 rounded-lg bg-slate-50 p-2">
-                <p className="min-w-0 flex-1 break-all font-mono text-xs text-slate-800 sm:text-sm">{NETTHOUSE_FEE_ADDRESS}</p>
-                <CopyButton value={NETTHOUSE_FEE_ADDRESS} locale={locale} />
+                <p className="min-w-0 flex-1 break-all font-mono text-xs text-slate-800 sm:text-sm">{feeAddress}</p>
+                <CopyButton value={feeAddress} locale={locale} />
               </div>
             </div>
 
             <PayCommissionButton
-              feeAddress={NETTHOUSE_FEE_ADDRESS}
+              orgId={currentOrg?.id ?? ""}
+              paymentIds={data.transactions.map((tx) => tx.id)}
+              feeAddress={feeAddress}
               amountUsdc={formatUsdc(data.totalUnpaid)}
               sellerAddress={data.sellerAddress}
               label={`${tc.payButton} (${formatUsdc(data.totalUnpaid)} USDC)`}
