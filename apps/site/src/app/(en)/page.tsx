@@ -208,6 +208,12 @@ export default function HomePage() {
               <p className="text-sm text-slate-500">
                 Payments infrastructure for AI agents.
               </p>
+              <a
+                href="mailto:support@netthouse.com"
+                className="mt-3 inline-block text-sm text-slate-500 underline-offset-4 hover:text-slate-900 hover:underline"
+              >
+                support@netthouse.com
+              </a>
             </div>
             <FooterCol
   title="Product"

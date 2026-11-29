@@ -29,6 +29,7 @@ const en = {
     noOrg: "No organizations yet",
     loading: "Loading...",
     signingIn: "Signing in...",
+    contactSupport: "Contact support",
   },
   pages: {
     dashboard: {
@@ -264,6 +265,7 @@ const ru: Dictionary = {
     noOrg: "Организаций пока нет",
     loading: "Загрузка...",
     signingIn: "Входим...",
+    contactSupport: "Связаться с поддержкой",
   },
   pages: {
     dashboard: {

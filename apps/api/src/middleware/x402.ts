@@ -16,6 +16,7 @@ import {
   writeX402Event,
   type X402EventInput,
 } from "../lib/x402-events.js";
+import { getEffectiveSubscriptionTier } from "../lib/subscription-entitlement.js";
 
 const USDC_ADDRESSES: Record<string, string> = {
   "base-sepolia": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
@@ -296,11 +297,17 @@ export async function x402Middleware(
     if (config.orgId) {
       try {
         const sub = await db
-          .select({ tier: subscriptions.tier })
+          .select({
+            tier: subscriptions.tier,
+            currentPeriodEnd: subscriptions.currentPeriodEnd,
+          })
           .from(subscriptions)
           .where(eq(subscriptions.orgId, config.orgId))
           .limit(1);
-        const tier = sub[0]?.tier ?? "free";
+        const tier = getEffectiveSubscriptionTier(
+          sub[0]?.tier,
+          sub[0]?.currentPeriodEnd,
+        );
         if (tier === "pro") feePercent = 5n;
         else if (tier === "enterprise") feePercent = 2n;
       } catch {

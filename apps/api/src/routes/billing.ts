@@ -1,11 +1,22 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { FastifyInstance } from "fastify";
-import { and, eq } from "drizzle-orm";
-import { db, subscriptions, organizations } from "@netthouse/db";
+import { and, eq, sql } from "drizzle-orm";
+import {
+  db,
+  organizations,
+  subscriptionPaymentAttemptPayments,
+  subscriptionPaymentAttempts,
+  subscriptions,
+} from "@netthouse/db";
 import { requireOwnClerkOrg } from "../lib/auth.js";
+import {
+  getEffectiveSubscriptionTier,
+  isPaidSubscriptionExpired,
+} from "../lib/subscription-entitlement.js";
 
 const NOWPAYMENTS_API = "https://api.nowpayments.io/v1";
 const NOWPAYMENTS_CURRENCY = "usdcbase";
+const PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 
 const TIERS = {
   free: { name: "Free", price: 0, commissionPercent: 10 },
@@ -14,152 +25,585 @@ const TIERS = {
 } as const;
 
 type PaidTier = "pro" | "enterprise";
-type PaymentStatus = "waiting" | "confirming" | "confirmed" | "sending" | "partially_paid" | "finished" | "failed" | "refunded" | "expired";
+const PAYMENT_STATUSES = [
+  "waiting",
+  "confirming",
+  "confirmed",
+  "sending",
+  "partially_paid",
+  "finished",
+  "failed",
+  "refunded",
+  "expired",
+] as const;
+type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
+
+const PAYMENT_STATUS_SET = new Set<string>(PAYMENT_STATUSES);
+const UUID_PATTERN = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const ORDER_ID_PATTERN = new RegExp(
+  `^netthouse:(${UUID_PATTERN}):(pro|enterprise):(${UUID_PATTERN})$`,
+  "i",
+);
 
 function requireNowPaymentsKey() {
   const key = process.env.NOWPAYMENTS_API_KEY;
-  if (!key) throw Object.assign(new Error("NOWPAYMENTS_API_KEY is not configured"), { statusCode: 500 });
+  if (!key) {
+    throw Object.assign(new Error("NOWPAYMENTS_API_KEY is not configured"), {
+      statusCode: 500,
+    });
+  }
   return key;
 }
 
 function webhookUrl() {
-  return process.env.NOWPAYMENTS_IPN_URL ?? "https://api.netthouse.com/webhooks/nowpayments";
+  return (
+    process.env.NOWPAYMENTS_IPN_URL ??
+    "https://api.netthouse.com/webhooks/nowpayments"
+  );
+}
+
+function sortKeysRecursively(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeysRecursively);
+  if (value === null || typeof value !== "object") return value;
+
+  const record = value as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.keys(record)
+      .sort()
+      .map((key) => [key, sortKeysRecursively(record[key])]),
+  );
 }
 
 function sortedJson(value: Record<string, unknown>) {
-  return JSON.stringify(value, Object.keys(value).sort());
+  return JSON.stringify(sortKeysRecursively(value));
 }
 
-function verifySignature(payload: Record<string, unknown>, signature: string | undefined) {
+function verifySignature(
+  payload: Record<string, unknown>,
+  signature: string | undefined,
+) {
   const secret = process.env.NOWPAYMENTS_IPN_SECRET;
-  if (!secret || !signature) return false;
-  const expected = createHmac("sha512", secret).update(sortedJson(payload)).digest("hex");
-  const expectedBuffer = Buffer.from(expected, "utf8");
-  const actualBuffer = Buffer.from(signature, "utf8");
-  return expectedBuffer.length === actualBuffer.length && timingSafeEqual(expectedBuffer, actualBuffer);
+  if (!secret || !signature || !/^[0-9a-f]{128}$/i.test(signature))
+    return false;
+
+  const expected = createHmac("sha512", secret)
+    .update(sortedJson(payload))
+    .digest();
+  const actual = Buffer.from(signature, "hex");
+  return actual.length === expected.length && timingSafeEqual(expected, actual);
 }
+
+function parsePaymentStatus(value: unknown): PaymentStatus | null {
+  if (typeof value !== "string") return null;
+  const normalized = value.toLowerCase();
+  return PAYMENT_STATUS_SET.has(normalized)
+    ? (normalized as PaymentStatus)
+    : null;
+}
+
+function parseOrderId(value: string) {
+  const match = ORDER_ID_PATTERN.exec(value);
+  if (!match) return null;
+  return {
+    orgId: match[1]!.toLowerCase(),
+    tier: match[2]!.toLowerCase() as PaidTier,
+  };
+}
+
+function parseDecimalMicros(value: unknown): bigint | null {
+  const raw =
+    typeof value === "number" && Number.isFinite(value)
+      ? String(value)
+      : typeof value === "string"
+        ? value.trim()
+        : null;
+  if (!raw) return null;
+
+  const match = /^(\d+)(?:\.(\d{1,6}))?$/.exec(raw);
+  if (!match) return null;
+  return (
+    BigInt(match[1]!) * 1_000_000n + BigInt((match[2] ?? "").padEnd(6, "0"))
+  );
+}
+
+const NONTERMINAL_STATUS_RANK: Record<
+  "waiting" | "confirming" | "confirmed" | "sending" | "partially_paid",
+  number
+> = {
+  waiting: 0,
+  partially_paid: 1,
+  confirming: 2,
+  confirmed: 3,
+  sending: 4,
+};
+
+function mergePaymentStatus(
+  current: string | null | undefined,
+  incoming: PaymentStatus,
+): PaymentStatus {
+  if (current === "refunded" || incoming === "refunded") return "refunded";
+  if (current === "finished" || incoming === "finished") return "finished";
+  if (incoming === "failed" || incoming === "expired") return incoming;
+  if (current === "failed" || current === "expired") {
+    return current as PaymentStatus;
+  }
+
+  const currentRank =
+    current && current in NONTERMINAL_STATUS_RANK
+      ? NONTERMINAL_STATUS_RANK[current as keyof typeof NONTERMINAL_STATUS_RANK]
+      : -1;
+  return NONTERMINAL_STATUS_RANK[
+    incoming as keyof typeof NONTERMINAL_STATUS_RANK
+  ] >= currentRank
+    ? incoming
+    : (current as PaymentStatus);
+}
+
+type WebhookOutcome =
+  { received: true } | { error: string; statusCode: number };
 
 export default async function billingRoutes(fastify: FastifyInstance) {
   fastify.get("/billing/:orgId", async (request) => {
     const { orgId } = request.params as { orgId: string };
     await requireOwnClerkOrg(request, orgId);
-    const [sub] = await db.select().from(subscriptions).where(eq(subscriptions.orgId, orgId)).limit(1);
-    const tier = (sub?.tier ?? "free") as keyof typeof TIERS;
+    const [sub] = await db
+      .select()
+      .from(subscriptions)
+      .where(eq(subscriptions.orgId, orgId))
+      .limit(1);
+    const now = new Date();
+    const tier = getEffectiveSubscriptionTier(
+      sub?.tier,
+      sub?.currentPeriodEnd,
+      now,
+    );
+    const expired = isPaidSubscriptionExpired(
+      sub?.tier,
+      sub?.currentPeriodEnd,
+      now,
+    );
+
     return {
-      tier: sub?.tier ?? "free",
-      commissionPercent: TIERS[tier]?.commissionPercent ?? 10,
-      status: sub?.status ?? "active",
+      tier,
+      commissionPercent: TIERS[tier].commissionPercent,
+      // Payment-attempt status is no longer exposed as entitlement status.
+      status: expired
+        ? "expired"
+        : sub?.status === "refunded" && tier === "free"
+          ? "refunded"
+          : "active",
       currentPeriodEnd: sub?.currentPeriodEnd ?? null,
     };
   });
 
   fastify.post("/billing/checkout", async (request, reply) => {
-    const { orgId, tier } = request.body as { orgId?: string; tier?: string };
+    const { orgId, tier } = request.body as {
+      orgId?: string;
+      tier?: string;
+    };
     if (!orgId || (tier !== "pro" && tier !== "enterprise")) {
-      return reply.status(400).send({ error: "Only Pro and Enterprise checkout is available" });
+      return reply
+        .status(400)
+        .send({ error: "Only Pro and Enterprise checkout is available" });
     }
     await requireOwnClerkOrg(request, orgId);
-    const [org] = await db.select().from(organizations).where(eq(organizations.id, orgId)).limit(1);
-    if (!org) return reply.status(404).send({ error: "Organization not found" });
+    const [org] = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, orgId))
+      .limit(1);
+    if (!org)
+      return reply.status(404).send({ error: "Organization not found" });
 
+    const apiKey = requireNowPaymentsKey();
     const plan = TIERS[tier as PaidTier];
+    const attemptId = crypto.randomUUID();
     const orderId = `netthouse:${orgId}:${tier}:${crypto.randomUUID()}`;
-    const response = await fetch(`${NOWPAYMENTS_API}/invoice`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-api-key": requireNowPaymentsKey() },
-      body: JSON.stringify({
-        price_amount: plan.price,
-        price_currency: "usd",
-        pay_currency: NOWPAYMENTS_CURRENCY,
-        order_id: orderId,
-        order_description: `Netthouse ${plan.name} monthly plan for ${org.name}`,
-        ipn_callback_url: webhookUrl(),
-        success_url: `${process.env.WEB_URL ?? "https://app.netthouse.com"}/billing?success=true`,
-        cancel_url: `${process.env.WEB_URL ?? "https://app.netthouse.com"}/billing?canceled=true`,
-      }),
-    });
-    const data = await response.json() as { id?: string | number; invoice_url?: string; [key: string]: unknown };
-    if (!response.ok || !data.invoice_url || data.id == null) {
-      request.log.error({ status: response.status, data }, "NOWPayments invoice creation failed");
-      return reply.status(502).send({ error: "Failed to create crypto checkout" });
-    }
+    const now = new Date();
 
-    const values = {
+    // Keep checkout state independent from the currently paid subscription period.
+    await db.insert(subscriptionPaymentAttempts).values({
+      id: attemptId,
       orgId,
-      tier: "free",
       provider: "nowpayments",
-      providerPaymentId: String(data.id),
+      tier,
       providerOrderId: orderId,
+      providerInvoiceId: null,
+      providerPaymentId: null,
       currency: "USD",
+      payCurrency: NOWPAYMENTS_CURRENCY,
       amount: String(plan.price),
       status: "pending",
-      updatedAt: new Date(),
-    };
-    const [existing] = await db.select().from(subscriptions).where(eq(subscriptions.orgId, orgId)).limit(1);
-    if (existing) {
-      await db.update(subscriptions).set(values).where(eq(subscriptions.orgId, orgId));
-    } else {
-      await db.insert(subscriptions).values(values);
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    let response: Response;
+    try {
+      response = await fetch(`${NOWPAYMENTS_API}/invoice`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          price_amount: plan.price,
+          price_currency: "usd",
+          pay_currency: NOWPAYMENTS_CURRENCY,
+          order_id: orderId,
+          order_description: `Netthouse ${plan.name} monthly plan for ${org.name}`,
+          ipn_callback_url: webhookUrl(),
+          success_url: `${process.env.WEB_URL ?? "https://app.netthouse.com"}/billing?success=true`,
+          cancel_url: `${process.env.WEB_URL ?? "https://app.netthouse.com"}/billing?canceled=true`,
+        }),
+      });
+    } catch (error) {
+      request.log.error(
+        { error, orderId },
+        "NOWPayments invoice request failed",
+      );
+      await db
+        .update(subscriptionPaymentAttempts)
+        .set({ status: "failed", updatedAt: new Date() })
+        .where(eq(subscriptionPaymentAttempts.id, attemptId));
+      return reply
+        .status(502)
+        .send({ error: "Failed to create crypto checkout" });
     }
+
+    let data: {
+      id?: string | number;
+      invoice_url?: string;
+      [key: string]: unknown;
+    } = {};
+    try {
+      data = (await response.json()) as typeof data;
+    } catch {
+      // Treat an unreadable provider response as a failed attempt.
+    }
+
+    if (data.id != null) {
+      await db
+        .update(subscriptionPaymentAttempts)
+        .set({ providerInvoiceId: String(data.id), updatedAt: new Date() })
+        .where(eq(subscriptionPaymentAttempts.id, attemptId));
+    }
+
+    if (
+      !response.ok ||
+      !data.invoice_url ||
+      data.id == null ||
+      String(data.id).length > 255
+    ) {
+      request.log.error(
+        { status: response.status, orderId },
+        "NOWPayments invoice creation failed",
+      );
+      await db
+        .update(subscriptionPaymentAttempts)
+        .set({ status: "failed", updatedAt: new Date() })
+        .where(eq(subscriptionPaymentAttempts.id, attemptId));
+      return reply
+        .status(502)
+        .send({ error: "Failed to create crypto checkout" });
+    }
+
     return { url: data.invoice_url };
   });
 
   fastify.post("/webhooks/nowpayments", async (request, reply) => {
-    const payload = request.body as Record<string, unknown>;
+    const rawPayload = request.body;
+    if (
+      rawPayload === null ||
+      typeof rawPayload !== "object" ||
+      Array.isArray(rawPayload)
+    ) {
+      return reply.status(400).send({ error: "Invalid payment payload" });
+    }
+    const payload = rawPayload as Record<string, unknown>;
     const signature = request.headers["x-nowpayments-sig"];
-    if (!verifySignature(payload, typeof signature === "string" ? signature : undefined)) {
+    if (
+      !verifySignature(
+        payload,
+        typeof signature === "string" ? signature : undefined,
+      )
+    ) {
       return reply.status(401).send({ error: "Invalid IPN signature" });
     }
 
-    const paymentId = payload.payment_id == null ? null : String(payload.payment_id);
-    const orderId = typeof payload.order_id === "string" ? payload.order_id : null;
-    const status = typeof payload.payment_status === "string" ? payload.payment_status as PaymentStatus : null;
-    const payCurrency = typeof payload.pay_currency === "string" ? payload.pay_currency.toLowerCase() : null;
-    const priceAmount = Number(payload.price_amount);
-    if (!paymentId || !orderId?.startsWith("netthouse:") || !status) {
+    const paymentId =
+      payload.payment_id == null ? "" : String(payload.payment_id).trim();
+    const parentPaymentId =
+      payload.parent_payment_id == null
+        ? null
+        : String(payload.parent_payment_id).trim();
+    const orderId =
+      typeof payload.order_id === "string" ? payload.order_id : "";
+    const order = parseOrderId(orderId);
+    const status = parsePaymentStatus(payload.payment_status);
+    const invoiceId =
+      payload.invoice_id == null ? null : String(payload.invoice_id).trim();
+    const priceCurrency =
+      typeof payload.price_currency === "string"
+        ? payload.price_currency.toLowerCase()
+        : null;
+    const payCurrency =
+      typeof payload.pay_currency === "string"
+        ? payload.pay_currency.toLowerCase()
+        : null;
+    const receivedAmount = parseDecimalMicros(payload.price_amount);
+
+    if (
+      !paymentId ||
+      paymentId.length > 255 ||
+      (parentPaymentId !== null && parentPaymentId.length > 255) ||
+      !order ||
+      !status
+    ) {
       return reply.status(400).send({ error: "Invalid payment payload" });
     }
 
-    const [, orgId, tier] = orderId.split(":");
-    if (!orgId || (tier !== "pro" && tier !== "enterprise")) {
-      return reply.status(400).send({ error: "Invalid Netthouse order" });
+    const outcome = await db.transaction<WebhookOutcome>(async (tx) => {
+      // Serialize all payment transitions for an organization, including different invoices.
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${order.orgId})::bigint)`,
+      );
+
+      const [attempt] = await tx
+        .select()
+        .from(subscriptionPaymentAttempts)
+        .where(
+          and(
+            eq(subscriptionPaymentAttempts.provider, "nowpayments"),
+            eq(subscriptionPaymentAttempts.providerOrderId, orderId),
+          ),
+        )
+        .limit(1);
+      if (!attempt) {
+        return { error: "Subscription payment not found", statusCode: 404 };
+      }
+      if (
+        attempt.orgId.toLowerCase() !== order.orgId ||
+        attempt.tier !== order.tier
+      ) {
+        return { error: "Subscription payment not found", statusCode: 404 };
+      }
+
+      const expectedAmount = parseDecimalMicros(attempt.amount);
+      if (
+        !priceCurrency ||
+        priceCurrency !== attempt.currency?.toLowerCase() ||
+        !payCurrency ||
+        payCurrency !== attempt.payCurrency?.toLowerCase() ||
+        payCurrency !== NOWPAYMENTS_CURRENCY ||
+        receivedAmount === null ||
+        expectedAmount === null ||
+        receivedAmount !== expectedAmount
+      ) {
+        return {
+          error: "Payment currency or amount does not match the order",
+          statusCode: 400,
+        };
+      }
+      if (
+        invoiceId &&
+        attempt.providerInvoiceId &&
+        invoiceId !== attempt.providerInvoiceId
+      ) {
+        return { error: "Invoice does not match the order", statusCode: 400 };
+      }
+
+      const [existingPayment] = await tx
+        .select()
+        .from(subscriptionPaymentAttemptPayments)
+        .where(
+          and(
+            eq(subscriptionPaymentAttemptPayments.provider, "nowpayments"),
+            eq(subscriptionPaymentAttemptPayments.providerPaymentId, paymentId),
+          ),
+        )
+        .limit(1);
+      if (existingPayment && existingPayment.attemptId !== attempt.id) {
+        return {
+          error: "Payment ID is already linked to another order",
+          statusCode: 409,
+        };
+      }
+
+      const paymentStatus = mergePaymentStatus(existingPayment?.status, status);
+      const now = new Date();
+      const [sub] = await tx
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.orgId, attempt.orgId))
+        .limit(1);
+      // Historical successful IPNs stored payload.payment_id on the subscription.
+      // For backfilled attempts, match that exact ID; order/invoice matches cannot
+      // distinguish multiple payments associated with the same invoice.
+      const isRefundOfPeriodSource =
+        status === "refunded" &&
+        sub?.periodSourceAttemptId === attempt.id &&
+        (attempt.providerPaymentId != null
+          ? attempt.providerPaymentId === paymentId
+          : sub.providerPaymentId === paymentId);
+      const preserveFinishedAttempt =
+        status === "refunded" &&
+        attempt.status === "finished" &&
+        !isRefundOfPeriodSource;
+      const nextAttemptStatus = preserveFinishedAttempt
+        ? "finished"
+        : status === "finished" &&
+            parentPaymentId !== null &&
+            attempt.status !== "finished" &&
+            attempt.status !== "refunded"
+          ? "partially_paid"
+          : mergePaymentStatus(attempt.status, status);
+      const activatesAttempt =
+        status === "finished" &&
+        parentPaymentId === null &&
+        paymentStatus === "finished" &&
+        attempt.status !== "finished" &&
+        attempt.status !== "refunded";
+
+      if (existingPayment) {
+        await tx
+          .update(subscriptionPaymentAttemptPayments)
+          .set({
+            parentPaymentId:
+              parentPaymentId ?? existingPayment.parentPaymentId ?? null,
+            status: paymentStatus,
+            updatedAt: now,
+          })
+          .where(eq(subscriptionPaymentAttemptPayments.id, existingPayment.id));
+      } else {
+        const [insertedPayment] = await tx
+          .insert(subscriptionPaymentAttemptPayments)
+          .values({
+            attemptId: attempt.id,
+            provider: "nowpayments",
+            providerPaymentId: paymentId,
+            parentPaymentId,
+            status: paymentStatus,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoNothing()
+          .returning();
+
+        if (!insertedPayment) {
+          const [paymentOwner] = await tx
+            .select()
+            .from(subscriptionPaymentAttemptPayments)
+            .where(
+              and(
+                eq(subscriptionPaymentAttemptPayments.provider, "nowpayments"),
+                eq(
+                  subscriptionPaymentAttemptPayments.providerPaymentId,
+                  paymentId,
+                ),
+              ),
+            )
+            .limit(1);
+          if (!paymentOwner || paymentOwner.attemptId !== attempt.id) {
+            return {
+              error: "Payment ID is already linked to another order",
+              statusCode: 409,
+            };
+          }
+          await tx
+            .update(subscriptionPaymentAttemptPayments)
+            .set({ status: paymentStatus, updatedAt: now })
+            .where(eq(subscriptionPaymentAttemptPayments.id, paymentOwner.id));
+        }
+      }
+
+      const attemptUpdate: Record<string, unknown> = {};
+      if (nextAttemptStatus !== attempt.status) {
+        attemptUpdate.status = nextAttemptStatus;
+      }
+      if (activatesAttempt && !attempt.providerPaymentId) {
+        // The payment ID that first completed the invoice is the period activator.
+        attemptUpdate.providerPaymentId = paymentId;
+      }
+      if (!attempt.providerInvoiceId && invoiceId) {
+        attemptUpdate.providerInvoiceId = invoiceId;
+      }
+      if (Object.keys(attemptUpdate).length > 0) {
+        attemptUpdate.updatedAt = now;
+        await tx
+          .update(subscriptionPaymentAttempts)
+          .set(attemptUpdate)
+          .where(eq(subscriptionPaymentAttempts.id, attempt.id));
+      }
+
+      if (activatesAttempt) {
+        const oldPeriodEnd = sub?.currentPeriodEnd ?? null;
+        const periodBase =
+          oldPeriodEnd && oldPeriodEnd.getTime() > now.getTime()
+            ? oldPeriodEnd
+            : now;
+        const newPeriodEnd = new Date(periodBase.getTime() + PERIOD_MS);
+        const subscriptionValues = {
+          tier: attempt.tier,
+          provider: "nowpayments",
+          providerPaymentId: paymentId,
+          providerOrderId: attempt.providerOrderId,
+          currency: attempt.currency,
+          amount: attempt.amount,
+          status: "active",
+          currentPeriodEnd: newPeriodEnd,
+          periodSourceAttemptId: attempt.id,
+          updatedAt: now,
+        };
+
+        if (sub) {
+          await tx
+            .update(subscriptions)
+            .set(subscriptionValues)
+            .where(
+              and(
+                eq(subscriptions.id, sub.id),
+                eq(subscriptions.orgId, attempt.orgId),
+              ),
+            );
+        } else {
+          await tx.insert(subscriptions).values({
+            orgId: attempt.orgId,
+            ...subscriptionValues,
+            createdAt: now,
+          });
+        }
+      } else if (isRefundOfPeriodSource && sub) {
+        const alreadyRevoked =
+          sub.tier === "free" &&
+          sub.status === "refunded" &&
+          sub.currentPeriodEnd !== null &&
+          sub.currentPeriodEnd.getTime() <= now.getTime();
+        if (!alreadyRevoked) {
+          await tx
+            .update(subscriptions)
+            .set({
+              tier: "free",
+              status: "refunded",
+              currentPeriodEnd: now,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(subscriptions.id, sub.id),
+                eq(subscriptions.orgId, attempt.orgId),
+                eq(subscriptions.periodSourceAttemptId, attempt.id),
+              ),
+            );
+        }
+      }
+
+      return { received: true };
+    });
+
+    if ("error" in outcome) {
+      return reply.status(outcome.statusCode).send({ error: outcome.error });
     }
-
-    const [sub] = await db
-      .select()
-      .from(subscriptions)
-      .where(eq(subscriptions.providerOrderId, orderId))
-      .limit(1);
-    if (!sub) return reply.status(404).send({ error: "Subscription payment not found" });
-    if (sub.orgId !== orgId) return reply.status(404).send({ error: "Subscription payment not found" });
-    if (
-      payCurrency !== NOWPAYMENTS_CURRENCY ||
-      !Number.isFinite(priceAmount) ||
-      Math.abs(priceAmount - Number(sub.amount)) > 0.01
-    ) {
-      return reply.status(400).send({ error: "Payment currency or amount does not match the order" });
-    }
-
-    // A finished callback may be delivered more than once. Never re-extend or downgrade an already active order.
-    if (sub.status === "active") return { received: true };
-
-    const successful = status === "finished";
-    const terminalFailure = status === "failed" || status === "refunded" || status === "expired";
-    await db.update(subscriptions).set({
-      provider: "nowpayments",
-      providerPaymentId: paymentId,
-      providerOrderId: orderId,
-      status: successful ? "active" : terminalFailure ? status : "pending",
-      tier: successful ? tier : sub.tier,
-      currentPeriodEnd: successful ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) : sub.currentPeriodEnd,
-      updatedAt: new Date(),
-    }).where(and(
-      eq(subscriptions.id, sub.id),
-      eq(subscriptions.orgId, orgId),
-      eq(subscriptions.providerOrderId, orderId),
-      eq(subscriptions.status, sub.status)
-    ));
-
-    return { received: true };
+    return outcome;
   });
 }

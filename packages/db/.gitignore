@@ -4,6 +4,7 @@ drizzle/*
 !drizzle/*.sql
 !drizzle/meta/
 drizzle/meta/*
+!drizzle/meta/0011_snapshot.json
 !drizzle/meta/_journal.json
 !drizzle/meta/0007_snapshot.json
 !drizzle/meta/0008_snapshot.json

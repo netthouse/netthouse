@@ -81,6 +81,13 @@ export default function Sidebar({
             </p>
           </div>
         )}
+        <a
+          href="mailto:support@netthouse.com"
+          className="mb-3 flex flex-col rounded-md px-3 py-2 text-slate-300 transition-colors hover:bg-slate-800 hover:text-white"
+        >
+          <span className="text-sm">{t.common.contactSupport}</span>
+          <span className="mt-1 text-xs text-slate-400">support@netthouse.com</span>
+        </a>
         <SignOutButton>
           <button className="w-full px-3 py-2 rounded-md text-sm text-slate-300 hover:bg-slate-800 hover:text-white transition-colors text-left">
             {t.signOut}

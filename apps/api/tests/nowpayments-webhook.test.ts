@@ -4,62 +4,255 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const ORG_A = "11111111-1111-4111-8111-111111111111";
 const ORG_B = "22222222-2222-4222-8222-222222222222";
+const ATTEMPT_ID = "33333333-3333-4333-8333-333333333333";
+const ATTEMPT_ID_OLD = "55555555-5555-4555-8555-555555555555";
+const ATTEMPT_ID_RENEWAL = "66666666-6666-4666-8666-666666666666";
+const SUBSCRIPTION_ID = "44444444-4444-4444-8444-444444444444";
 const PAYMENT_ID = "np-payment-4902542814";
-const ORDER_ID = `netthouse:${ORG_A}:pro:33333333-3333-4333-8333-333333333333`;
+const INVOICE_ID = "np-invoice-123";
+const ORDER_ID = `netthouse:${ORG_A}:pro:${ATTEMPT_ID}`;
+const RENEWAL_ORDER_ID = `netthouse:${ORG_A}:enterprise:${ATTEMPT_ID_RENEWAL}`;
 const IPN_SECRET = "mock-only-ipn-secret";
 
-const { state, mockSubscriptionReads } = vi.hoisted(() => ({
+const { state, mockRequireOwnClerkOrg } = vi.hoisted(() => ({
   state: {
-    subscription: {} as Record<string, any>,
-    updateCalls: [] as Array<{ values: Record<string, unknown>; condition: unknown }>,
-    appliedUpdateCount: 0,
+    organizations: [] as Array<Record<string, any>>,
+    subscriptions: [] as Array<Record<string, any>>,
+    attempts: [] as Array<Record<string, any>>,
+    payments: [] as Array<Record<string, any>>,
+    updateHistory: [] as Array<{
+      table: string;
+      values: Record<string, unknown>;
+    }>,
+    selectCount: 0,
+    nextId: 0,
+    transactionTail: Promise.resolve(),
   },
-  mockSubscriptionReads: vi.fn(),
+  mockRequireOwnClerkOrg: vi.fn(),
 }));
 
 vi.mock("@netthouse/db", () => {
-  const subscriptions = {
-    id: { name: "id" },
-    orgId: { name: "orgId" },
-    providerPaymentId: { name: "providerPaymentId" },
-    providerOrderId: { name: "providerOrderId" },
-    tier: { name: "tier" },
-    status: { name: "status" },
-    amount: { name: "amount" },
-    currentPeriodEnd: { name: "currentPeriodEnd" },
+  const column = (name: string) => ({ name });
+  const organizations = {
+    tableName: "organizations",
+    id: column("id"),
+    name: column("name"),
   };
+  const subscriptions = {
+    tableName: "subscriptions",
+    id: column("id"),
+    orgId: column("orgId"),
+    tier: column("tier"),
+    provider: column("provider"),
+    providerPaymentId: column("providerPaymentId"),
+    providerOrderId: column("providerOrderId"),
+    currency: column("currency"),
+    amount: column("amount"),
+    status: column("status"),
+    currentPeriodEnd: column("currentPeriodEnd"),
+    periodSourceAttemptId: column("periodSourceAttemptId"),
+  };
+  const subscriptionPaymentAttempts = {
+    tableName: "subscription_payment_attempts",
+    id: column("id"),
+    orgId: column("orgId"),
+    provider: column("provider"),
+    tier: column("tier"),
+    providerOrderId: column("providerOrderId"),
+    providerInvoiceId: column("providerInvoiceId"),
+    providerPaymentId: column("providerPaymentId"),
+    currency: column("currency"),
+    payCurrency: column("payCurrency"),
+    amount: column("amount"),
+    status: column("status"),
+  };
+  const subscriptionPaymentAttemptPayments = {
+    tableName: "subscription_payment_attempt_payments",
+    id: column("id"),
+    attemptId: column("attemptId"),
+    provider: column("provider"),
+    providerPaymentId: column("providerPaymentId"),
+    parentPaymentId: column("parentPaymentId"),
+    status: column("status"),
+  };
+
+  function rowsFor(table: { tableName: string }) {
+    if (table.tableName === "organizations") return state.organizations;
+    if (table.tableName === "subscriptions") return state.subscriptions;
+    if (table.tableName === "subscription_payment_attempts")
+      return state.attempts;
+    if (table.tableName === "subscription_payment_attempt_payments") {
+      return state.payments;
+    }
+    throw new Error(`Unexpected mock table: ${table.tableName}`);
+  }
 
   function matches(condition: any, row: Record<string, any>): boolean {
     if (!condition) return true;
-    if (condition.kind === "eq") return row[condition.column.name] === condition.value;
-    if (condition.kind === "and") return condition.conditions.every((part: any) => matches(part, row));
-    if (condition.kind === "or") return condition.conditions.some((part: any) => matches(part, row));
+    if (condition.kind === "eq") {
+      return row[condition.column.name] === condition.value;
+    }
+    if (condition.kind === "and") {
+      return condition.conditions.every((part: any) => matches(part, row));
+    }
+    if (condition.kind === "or") {
+      return condition.conditions.some((part: any) => matches(part, row));
+    }
     return false;
   }
 
+  function clone(row: Record<string, any>) {
+    return { ...row };
+  }
+
+  function createDbHandle() {
+    return {
+      select: vi.fn(() => {
+        let table: any;
+        let condition: any;
+        const builder: any = {
+          from(value: any) {
+            table = value;
+            return builder;
+          },
+          where(value: any) {
+            condition = value;
+            return builder;
+          },
+          async limit(count: number) {
+            state.selectCount += 1;
+            return rowsFor(table)
+              .filter((row) => matches(condition, row))
+              .slice(0, count)
+              .map(clone);
+          },
+        };
+        return builder;
+      }),
+      insert: vi.fn((table: any) => {
+        let values: any;
+        let ignoreConflict = false;
+        const builder: any = {
+          values(value: any) {
+            values = value;
+            return builder;
+          },
+          onConflictDoNothing() {
+            ignoreConflict = true;
+            return builder;
+          },
+          async returning() {
+            return insertRows(table, values, ignoreConflict);
+          },
+          then(resolve: any, reject: any) {
+            return Promise.resolve(
+              insertRows(table, values, ignoreConflict),
+            ).then(resolve, reject);
+          },
+        };
+        return builder;
+      }),
+      update: vi.fn((table: any) => {
+        let values: Record<string, unknown>;
+        let condition: any;
+        const builder: any = {
+          set(value: Record<string, unknown>) {
+            values = value;
+            return builder;
+          },
+          where(value: any) {
+            condition = value;
+            return builder;
+          },
+          async returning() {
+            return updateRows(table, values, condition);
+          },
+          then(resolve: any, reject: any) {
+            return Promise.resolve(updateRows(table, values, condition)).then(
+              resolve,
+              reject,
+            );
+          },
+        };
+        return builder;
+      }),
+      execute: vi.fn(async () => []),
+      async transaction(callback: (tx: any) => Promise<unknown>) {
+        const previous = state.transactionTail;
+        let release!: () => void;
+        state.transactionTail = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        await previous;
+        try {
+          return await callback(createDbHandle());
+        } finally {
+          release();
+        }
+      },
+    };
+  }
+
+  function insertRows(table: any, input: any, ignoreConflict: boolean) {
+    const rows = rowsFor(table);
+    const values = Array.isArray(input) ? input : [input];
+    const inserted: Array<Record<string, any>> = [];
+
+    for (const value of values) {
+      const duplicate =
+        table.tableName === "subscription_payment_attempt_payments"
+          ? rows.find(
+              (row) =>
+                row.provider === value.provider &&
+                row.providerPaymentId === value.providerPaymentId,
+            )
+          : table.tableName === "subscription_payment_attempts"
+            ? rows.find(
+                (row) =>
+                  row.provider === value.provider &&
+                  row.providerOrderId === value.providerOrderId,
+              )
+            : table.tableName === "subscriptions"
+              ? rows.find((row) => row.orgId === value.orgId)
+              : null;
+      if (duplicate) {
+        if (ignoreConflict) continue;
+        throw new Error(`Duplicate mock row in ${table.tableName}`);
+      }
+
+      state.nextId += 1;
+      const row = {
+        id: value.id ?? `mock-row-${state.nextId}`,
+        ...value,
+      };
+      rows.push(row);
+      inserted.push(clone(row));
+    }
+    return inserted;
+  }
+
+  function updateRows(
+    table: any,
+    values: Record<string, unknown>,
+    condition: any,
+  ) {
+    const updated: Array<Record<string, any>> = [];
+    for (const row of rowsFor(table)) {
+      if (!matches(condition, row)) continue;
+      Object.assign(row, values);
+      state.updateHistory.push({ table: table.tableName, values });
+      updated.push(clone(row));
+    }
+    return updated;
+  }
+
+  const db = createDbHandle();
   return {
+    db,
+    organizations,
     subscriptions,
-    organizations: { id: { name: "id" } },
-    db: {
-      select: vi.fn(() => ({
-        from: vi.fn(() => ({
-          where: vi.fn((condition: unknown) => ({
-            limit: vi.fn(() => mockSubscriptionReads(condition)),
-          })),
-        })),
-      })),
-      update: vi.fn(() => ({
-        set: vi.fn((values: Record<string, unknown>) => ({
-          where: vi.fn(async (condition: unknown) => {
-            state.updateCalls.push({ values, condition });
-            if (matches(condition, state.subscription)) {
-              Object.assign(state.subscription, values);
-              state.appliedUpdateCount += 1;
-            }
-          }),
-        })),
-      })),
-    },
+    subscriptionPaymentAttempts,
+    subscriptionPaymentAttemptPayments,
   };
 });
 
@@ -67,25 +260,87 @@ vi.mock("drizzle-orm", () => ({
   and: vi.fn((...conditions) => ({ kind: "and", conditions })),
   eq: vi.fn((column, value) => ({ kind: "eq", column, value })),
   or: vi.fn((...conditions) => ({ kind: "or", conditions })),
+  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+    strings: [...strings],
+    values,
+  })),
 }));
 
 vi.mock("../src/lib/auth.js", () => ({
-  requireOwnClerkOrg: vi.fn(),
+  requireOwnClerkOrg: mockRequireOwnClerkOrg,
 }));
 
 import billingRoutes from "../src/routes/billing.js";
 
-const payload = {
-  payment_id: PAYMENT_ID,
-  order_id: ORDER_ID,
-  payment_status: "finished",
-  pay_currency: "usdcbase",
-  price_amount: 29,
-};
+function makeAttempt(overrides: Record<string, any> = {}) {
+  return {
+    id: ATTEMPT_ID,
+    orgId: ORG_A,
+    provider: "nowpayments",
+    tier: "pro",
+    providerOrderId: ORDER_ID,
+    providerInvoiceId: INVOICE_ID,
+    providerPaymentId: null,
+    currency: "USD",
+    payCurrency: "usdcbase",
+    amount: "29.000000",
+    status: "pending",
+    createdAt: new Date("2026-11-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-11-01T00:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+function makeSubscription(overrides: Record<string, any> = {}) {
+  return {
+    id: SUBSCRIPTION_ID,
+    orgId: ORG_A,
+    tier: "free",
+    provider: null,
+    providerPaymentId: null,
+    providerOrderId: null,
+    currency: null,
+    amount: null,
+    status: "active",
+    currentPeriodEnd: null,
+    periodSourceAttemptId: null,
+    createdAt: new Date("2026-11-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-11-01T00:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+function makePayload(overrides: Record<string, unknown> = {}) {
+  return {
+    payment_id: PAYMENT_ID,
+    parent_payment_id: null,
+    invoice_id: INVOICE_ID,
+    order_id: ORDER_ID,
+    payment_status: "finished",
+    price_amount: 29,
+    price_currency: "usd",
+    pay_currency: "usdcbase",
+    // A realistic nested field ensures signature tests catch shallow sorting.
+    fee: { amount: "0.01", currency: "USDC", details: { z: 2, a: 1 } },
+    ...overrides,
+  };
+}
+
+function sortRecursivelyForSignature(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortRecursivelyForSignature);
+  if (value === null || typeof value !== "object") return value;
+  const object = value as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.keys(object)
+      .sort()
+      .map((key) => [key, sortRecursivelyForSignature(object[key])]),
+  );
+}
 
 function signatureFor(value: Record<string, unknown>): string {
-  const canonicalJson = JSON.stringify(value, Object.keys(value).sort());
-  return createHmac("sha512", IPN_SECRET).update(canonicalJson).digest("hex");
+  return createHmac("sha512", IPN_SECRET)
+    .update(JSON.stringify(sortRecursivelyForSignature(value)))
+    .digest("hex");
 }
 
 async function createApp() {
@@ -94,112 +349,720 @@ async function createApp() {
   return app;
 }
 
-async function sendWebhook(app: FastifyInstance, body: Record<string, unknown>) {
+async function sendWebhook(
+  app: FastifyInstance,
+  body: Record<string, unknown>,
+  signature = signatureFor(body),
+) {
   return app.inject({
     method: "POST",
     url: "/webhooks/nowpayments",
-    headers: { "x-nowpayments-sig": signatureFor(body) },
+    headers: { "x-nowpayments-sig": signature },
     payload: body,
   });
 }
 
+function setRenewalFixture() {
+  const periodEnd = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
+  state.subscriptions = [
+    makeSubscription({
+      tier: "pro",
+      provider: "nowpayments",
+      providerPaymentId: PAYMENT_ID,
+      providerOrderId: ORDER_ID,
+      currency: "USD",
+      amount: "29.000000",
+      status: "active",
+      currentPeriodEnd: periodEnd,
+      periodSourceAttemptId: ATTEMPT_ID_OLD,
+    }),
+  ];
+  state.attempts = [
+    makeAttempt({
+      id: ATTEMPT_ID_OLD,
+      providerOrderId: `netthouse:${ORG_A}:pro:${ATTEMPT_ID_OLD}`,
+      providerInvoiceId: "np-old-invoice",
+      providerPaymentId: PAYMENT_ID,
+      status: "finished",
+    }),
+    makeAttempt({
+      id: ATTEMPT_ID_RENEWAL,
+      tier: "enterprise",
+      providerOrderId: RENEWAL_ORDER_ID,
+      providerInvoiceId: "np-renewal-invoice",
+      providerPaymentId: null,
+      amount: "299.000000",
+      status: "pending",
+    }),
+  ];
+  state.payments = [
+    {
+      id: "mock-old-payment-row",
+      attemptId: ATTEMPT_ID_OLD,
+      provider: "nowpayments",
+      providerPaymentId: PAYMENT_ID,
+      parentPaymentId: null,
+      status: "finished",
+    },
+  ];
+  return { periodEnd };
+}
+
 beforeEach(() => {
   vi.stubEnv("NOWPAYMENTS_IPN_SECRET", IPN_SECRET);
-  state.subscription = {
-    id: "44444444-4444-4444-8444-444444444444",
-    orgId: ORG_A,
-    tier: "free",
-    provider: "nowpayments",
-    providerPaymentId: PAYMENT_ID,
-    providerOrderId: ORDER_ID,
-    amount: "29",
-    status: "pending",
-    currentPeriodEnd: null,
-  };
-  state.updateCalls.length = 0;
-  state.appliedUpdateCount = 0;
-  mockSubscriptionReads.mockReset();
-  mockSubscriptionReads.mockImplementation(async () => [{ ...state.subscription }]);
+  mockRequireOwnClerkOrg.mockReset();
+  state.organizations = [{ id: ORG_A, name: "Test organization" }];
+  state.subscriptions = [makeSubscription()];
+  state.attempts = [makeAttempt()];
+  state.payments = [];
+  state.updateHistory = [];
+  state.selectCount = 0;
+  state.nextId = 0;
+  state.transactionTail = Promise.resolve();
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
-describe("NOWPayments webhook payment integrity", () => {
-  it("rejects an IPN with an invalid signature before reading payment state", async () => {
+describe("NOWPayments subscription payment lifecycle", () => {
+  it("verifies a correctly signed IPN with recursively sorted nested fields", async () => {
     const app = await createApp();
-    const response = await app.inject({
-      method: "POST",
-      url: "/webhooks/nowpayments",
-      headers: { "x-nowpayments-sig": "invalid-signature" },
-      payload,
+    const response = await sendWebhook(app, makePayload());
+
+    expect(response.statusCode).toBe(200);
+    expect(state.subscriptions[0]).toMatchObject({
+      tier: "pro",
+      status: "active",
     });
+    await app.close();
+  });
+
+  it("rejects tampering with a nested signed field before reading payment state", async () => {
+    const app = await createApp();
+    const signedBody = makePayload();
+    const tamperedBody = makePayload({
+      fee: { amount: "9.99", currency: "USDC", details: { z: 2, a: 1 } },
+    });
+    const response = await sendWebhook(
+      app,
+      tamperedBody,
+      signatureFor(signedBody),
+    );
 
     expect(response.statusCode).toBe(401);
-    expect(mockSubscriptionReads).not.toHaveBeenCalled();
-    expect(state.appliedUpdateCount).toBe(0);
+    expect(state.selectCount).toBe(0);
+    expect(state.updateHistory).toHaveLength(0);
     await app.close();
   });
 
-  it("rejects an order whose encoded organization differs from the stored subscription", async () => {
+  it("activates a finished payment once under concurrent and later replays", async () => {
     const app = await createApp();
-    const mismatchedPayload = {
-      ...payload,
-      order_id: `netthouse:${ORG_B}:pro:55555555-5555-4555-8555-555555555555`,
-    };
-    const response = await sendWebhook(app, mismatchedPayload);
-
-    expect(response.statusCode).toBe(404);
-    expect(state.appliedUpdateCount).toBe(0);
-    expect(state.subscription.orgId).toBe(ORG_A);
-    await app.close();
-  });
-
-  it("applies a finished IPN at most once, including concurrent and later replays", async () => {
-    let arrived = 0;
-    let releaseReads!: () => void;
-    const bothReadsStarted = new Promise<void>((resolve) => {
-      releaseReads = resolve;
-    });
-    mockSubscriptionReads.mockImplementation(async () => {
-      const snapshot = { ...state.subscription };
-      arrived += 1;
-      if (arrived === 2) releaseReads();
-      await bothReadsStarted;
-      return [snapshot];
-    });
-
-    const app = await createApp();
+    const body = makePayload();
     const [first, concurrentReplay] = await Promise.all([
-      sendWebhook(app, payload),
-      sendWebhook(app, payload),
+      sendWebhook(app, body),
+      sendWebhook(app, body),
     ]);
 
     expect(first.statusCode).toBe(200);
     expect(concurrentReplay.statusCode).toBe(200);
-    expect(state.appliedUpdateCount).toBe(1);
-    expect(state.subscription.status).toBe("active");
-    expect(state.subscription.tier).toBe("pro");
-    const periodEndAfterFirstActivation = state.subscription.currentPeriodEnd;
+    expect(state.subscriptions[0]).toMatchObject({
+      tier: "pro",
+      status: "active",
+      periodSourceAttemptId: ATTEMPT_ID,
+      providerPaymentId: PAYMENT_ID,
+    });
+    expect(state.attempts[0]).toMatchObject({
+      status: "finished",
+      providerPaymentId: PAYMENT_ID,
+    });
+    expect(state.payments).toHaveLength(1);
+    const periodEndAfterActivation = state.subscriptions[0]!.currentPeriodEnd;
+    expect(
+      state.updateHistory.filter((entry) => entry.table === "subscriptions"),
+    ).toHaveLength(1);
 
-    const laterReplay = await sendWebhook(app, payload);
+    const laterReplay = await sendWebhook(app, body);
     expect(laterReplay.statusCode).toBe(200);
-    expect(state.appliedUpdateCount).toBe(1);
-    expect(state.subscription.currentPeriodEnd).toEqual(periodEndAfterFirstActivation);
+    expect(state.subscriptions[0]!.currentPeriodEnd).toEqual(
+      periodEndAfterActivation,
+    );
+    expect(
+      state.updateHistory.filter((entry) => entry.table === "subscriptions"),
+    ).toHaveLength(1);
     await app.close();
   });
 
-  it("does not activate the subscription when payment amount or currency differs", async () => {
+  it("extends a paid renewal from the existing period end and moves the source pointer", async () => {
+    const { periodEnd } = setRenewalFixture();
     const app = await createApp();
-    const response = await sendWebhook(app, {
-      ...payload,
-      price_amount: 28,
+    const response = await sendWebhook(
+      app,
+      makePayload({
+        payment_id: "np-enterprise-renewal",
+        invoice_id: "np-renewal-invoice",
+        order_id: RENEWAL_ORDER_ID,
+        price_amount: 299,
+      }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(state.subscriptions[0]).toMatchObject({
+      tier: "enterprise",
+      status: "active",
+      periodSourceAttemptId: ATTEMPT_ID_RENEWAL,
+      providerPaymentId: "np-enterprise-renewal",
+    });
+    expect(state.subscriptions[0]!.currentPeriodEnd.getTime()).toBe(
+      periodEnd.getTime() + 30 * 24 * 60 * 60 * 1000,
+    );
+    await app.close();
+  });
+
+  it("serializes concurrent successful attempts for one organization", async () => {
+    const secondAttemptId = "77777777-7777-4777-8777-777777777777";
+    const secondOrderId = `netthouse:${ORG_A}:enterprise:${secondAttemptId}`;
+    state.attempts.push(
+      makeAttempt({
+        id: secondAttemptId,
+        tier: "enterprise",
+        providerOrderId: secondOrderId,
+        providerInvoiceId: "np-second-invoice",
+        amount: "299.000000",
+      }),
+    );
+    const baseline = Date.now();
+    const app = await createApp();
+    const [first, second] = await Promise.all([
+      sendWebhook(app, makePayload()),
+      sendWebhook(
+        app,
+        makePayload({
+          payment_id: "np-second-payment",
+          invoice_id: "np-second-invoice",
+          order_id: secondOrderId,
+          price_amount: 299,
+        }),
+      ),
+    ]);
+
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
+    const periodEnd = state.subscriptions[0]!.currentPeriodEnd.getTime();
+    expect(periodEnd).toBeGreaterThanOrEqual(
+      baseline + 60 * 24 * 60 * 60 * 1000 - 1000,
+    );
+    expect([ATTEMPT_ID, secondAttemptId]).toContain(
+      state.subscriptions[0]!.periodSourceAttemptId,
+    );
+    expect(
+      state.updateHistory.filter((entry) => entry.table === "subscriptions"),
+    ).toHaveLength(2);
+    await app.close();
+  });
+
+  it("stores multiple provider payment IDs and parent IDs without extending twice", async () => {
+    const app = await createApp();
+    const first = await sendWebhook(app, makePayload());
+    const redeposit = await sendWebhook(
+      app,
+      makePayload({
+        payment_id: "np-redeposit-2",
+        parent_payment_id: PAYMENT_ID,
+        payment_status: "finished",
+      }),
+    );
+
+    expect(first.statusCode).toBe(200);
+    expect(redeposit.statusCode).toBe(200);
+    expect(state.payments).toHaveLength(2);
+    expect(state.payments[1]).toMatchObject({
+      providerPaymentId: "np-redeposit-2",
+      parentPaymentId: PAYMENT_ID,
+    });
+    expect(state.attempts[0]!.providerPaymentId).toBe(PAYMENT_ID);
+    expect(
+      state.updateHistory.filter((entry) => entry.table === "subscriptions"),
+    ).toHaveLength(1);
+    await app.close();
+  });
+
+  it("does not activate from a re-deposit alone and waits for the original payment", async () => {
+    const app = await createApp();
+    const reDeposit = await sendWebhook(
+      app,
+      makePayload({
+        payment_id: "np-redeposit-first",
+        parent_payment_id: "np-original-payment",
+        payment_status: "finished",
+      }),
+    );
+
+    expect(reDeposit.statusCode).toBe(200);
+    expect(state.subscriptions[0]!.tier).toBe("free");
+    expect(state.attempts[0]).toMatchObject({
+      status: "partially_paid",
+      providerPaymentId: null,
     });
 
+    const originalFinished = await sendWebhook(
+      app,
+      makePayload({
+        payment_id: "np-original-payment",
+        payment_status: "finished",
+      }),
+    );
+
+    expect(originalFinished.statusCode).toBe(200);
+    expect(state.subscriptions[0]).toMatchObject({
+      tier: "pro",
+      status: "active",
+      periodSourceAttemptId: ATTEMPT_ID,
+      providerPaymentId: "np-original-payment",
+    });
+    expect(state.payments).toHaveLength(2);
+    await app.close();
+  });
+
+  it("preserves the existing paid plan after a failed or refunded pending renewal", async () => {
+    for (const status of ["failed", "refunded"] as const) {
+      setRenewalFixture();
+      const before = { ...state.subscriptions[0] };
+      const app = await createApp();
+      const body = makePayload({
+        payment_id: `np-renewal-${status}`,
+        invoice_id: "np-renewal-invoice",
+        order_id: RENEWAL_ORDER_ID,
+        payment_status: status,
+        price_amount: 299,
+      });
+      const response = await sendWebhook(app, body);
+
+      expect(response.statusCode).toBe(200);
+      expect(state.attempts[1]!.status).toBe(status);
+      expect(state.subscriptions[0]).toEqual(before);
+      expect(
+        state.updateHistory.filter((entry) => entry.table === "subscriptions"),
+      ).toHaveLength(0);
+      await app.close();
+    }
+  });
+
+  it("immediately moves to Free when the payment that activated the current period is refunded", async () => {
+    const periodEnd = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
+    state.subscriptions = [
+      makeSubscription({
+        tier: "pro",
+        provider: "nowpayments",
+        providerPaymentId: PAYMENT_ID,
+        providerOrderId: ORDER_ID,
+        currency: "USD",
+        amount: "29.000000",
+        status: "active",
+        currentPeriodEnd: periodEnd,
+        periodSourceAttemptId: ATTEMPT_ID,
+      }),
+    ];
+    state.attempts[0] = makeAttempt({
+      providerPaymentId: PAYMENT_ID,
+      status: "finished",
+    });
+    state.payments = [
+      {
+        id: "mock-payment-row",
+        attemptId: ATTEMPT_ID,
+        provider: "nowpayments",
+        providerPaymentId: PAYMENT_ID,
+        parentPaymentId: null,
+        status: "finished",
+      },
+    ];
+
+    const app = await createApp();
+    const response = await sendWebhook(
+      app,
+      makePayload({ payment_status: "refunded" }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(state.subscriptions[0]).toMatchObject({
+      tier: "free",
+      status: "refunded",
+      periodSourceAttemptId: ATTEMPT_ID,
+    });
+    expect(
+      state.subscriptions[0]!.currentPeriodEnd.getTime(),
+    ).toBeGreaterThanOrEqual(Date.now() - 1000);
+    expect(state.attempts[0]!.status).toBe("refunded");
+    expect(state.payments[0]!.status).toBe("refunded");
+    const revokedPeriodEnd = state.subscriptions[0]!.currentPeriodEnd;
+    const refundReplay = await sendWebhook(
+      app,
+      makePayload({ payment_status: "refunded" }),
+    );
+    expect(refundReplay.statusCode).toBe(200);
+    expect(state.subscriptions[0]!.currentPeriodEnd).toEqual(revokedPeriodEnd);
+    expect(
+      state.updateHistory.filter((entry) => entry.table === "subscriptions"),
+    ).toHaveLength(1);
+    await app.close();
+  });
+
+  it("does not revoke a newer period when an older activating payment is refunded", async () => {
+    const currentPeriodEnd = new Date(Date.now() + 25 * 24 * 60 * 60 * 1000);
+    const currentAttempt = makeAttempt({
+      id: ATTEMPT_ID_RENEWAL,
+      tier: "enterprise",
+      providerOrderId: RENEWAL_ORDER_ID,
+      providerInvoiceId: "np-renewal-invoice",
+      providerPaymentId: "np-renewal-success",
+      amount: "299.000000",
+      status: "finished",
+    });
+    state.subscriptions = [
+      makeSubscription({
+        tier: "enterprise",
+        provider: "nowpayments",
+        providerPaymentId: "np-renewal-success",
+        providerOrderId: RENEWAL_ORDER_ID,
+        currency: "USD",
+        amount: "299.000000",
+        status: "active",
+        currentPeriodEnd,
+        periodSourceAttemptId: ATTEMPT_ID_RENEWAL,
+      }),
+    ];
+    state.attempts = [
+      makeAttempt({
+        id: ATTEMPT_ID_OLD,
+        providerOrderId: `netthouse:${ORG_A}:pro:${ATTEMPT_ID_OLD}`,
+        providerInvoiceId: "np-old-invoice",
+        providerPaymentId: PAYMENT_ID,
+        status: "finished",
+      }),
+      currentAttempt,
+    ];
+    state.payments = [
+      {
+        id: "mock-old-payment-row",
+        attemptId: ATTEMPT_ID_OLD,
+        provider: "nowpayments",
+        providerPaymentId: PAYMENT_ID,
+        parentPaymentId: null,
+        status: "finished",
+      },
+    ];
+    const before = { ...state.subscriptions[0] };
+
+    const app = await createApp();
+    const response = await sendWebhook(
+      app,
+      makePayload({
+        payment_status: "refunded",
+        order_id: `netthouse:${ORG_A}:pro:${ATTEMPT_ID_OLD}`,
+        invoice_id: "np-old-invoice",
+      }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(state.subscriptions[0]).toEqual(before);
+    await app.close();
+  });
+
+  it("does not let stale waiting callbacks regress a finished payment", async () => {
+    const app = await createApp();
+    const success = await sendWebhook(app, makePayload());
+    const periodEnd = state.subscriptions[0]!.currentPeriodEnd;
+    const stale = await sendWebhook(
+      app,
+      makePayload({ payment_status: "waiting" }),
+    );
+
+    expect(success.statusCode).toBe(200);
+    expect(stale.statusCode).toBe(200);
+    expect(state.attempts[0]!.status).toBe("finished");
+    expect(state.subscriptions[0]!.currentPeriodEnd).toEqual(periodEnd);
+    await app.close();
+  });
+
+  it("does not activate a partially paid invoice", async () => {
+    const before = { ...state.subscriptions[0] };
+    const app = await createApp();
+    const response = await sendWebhook(
+      app,
+      makePayload({ payment_status: "partially_paid" }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(state.attempts[0]!.status).toBe("partially_paid");
+    expect(state.subscriptions[0]).toEqual(before);
+    await app.close();
+  });
+
+  it("rejects a payment ID already linked to another attempt", async () => {
+    state.payments = [
+      {
+        id: "mock-owned-payment-row",
+        attemptId: ATTEMPT_ID_OLD,
+        provider: "nowpayments",
+        providerPaymentId: PAYMENT_ID,
+        parentPaymentId: null,
+        status: "finished",
+      },
+    ];
+    const app = await createApp();
+    const response = await sendWebhook(app, makePayload());
+
+    expect(response.statusCode).toBe(409);
+    expect(state.subscriptions[0]!.tier).toBe("free");
+    expect(state.attempts[0]!.status).toBe("pending");
+    await app.close();
+  });
+
+  it("creates a separate pending invoice attempt without changing the current entitlement", async () => {
+    const periodEnd = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
+    state.subscriptions = [
+      makeSubscription({
+        tier: "enterprise",
+        provider: "nowpayments",
+        providerPaymentId: "existing-activator",
+        providerOrderId: "existing-order",
+        currency: "USD",
+        amount: "299.000000",
+        status: "active",
+        currentPeriodEnd: periodEnd,
+        periodSourceAttemptId: ATTEMPT_ID_OLD,
+      }),
+    ];
+    vi.stubEnv("NOWPAYMENTS_API_KEY", "mock-only-nowpayments-api-key");
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: "mock-new-invoice-456",
+        invoice_url: "https://nowpayments.example/mock-invoice",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      url: "https://nowpayments.example/mock-invoice",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(state.attempts).toHaveLength(2);
+    expect(state.attempts[1]).toMatchObject({
+      orgId: ORG_A,
+      provider: "nowpayments",
+      tier: "pro",
+      providerInvoiceId: "mock-new-invoice-456",
+      providerPaymentId: null,
+      currency: "USD",
+      payCurrency: "usdcbase",
+      amount: "29",
+      status: "pending",
+    });
+    expect(state.subscriptions[0]).toMatchObject({
+      tier: "enterprise",
+      status: "active",
+      currentPeriodEnd: periodEnd,
+      periodSourceAttemptId: ATTEMPT_ID_OLD,
+    });
+
+    const billingResponse = await app.inject({
+      method: "GET",
+      url: `/billing/${ORG_A}`,
+    });
+    expect(billingResponse.statusCode).toBe(200);
+    expect(billingResponse.json()).toMatchObject({
+      tier: "enterprise",
+      commissionPercent: 2,
+      status: "active",
+    });
+    await app.close();
+  });
+
+  it("reports a paid plan without a current period as expired and fails closed", async () => {
+    state.subscriptions[0] = makeSubscription({
+      tier: "pro",
+      status: "active",
+      currentPeriodEnd: null,
+    });
+    const app = await createApp();
+    const response = await app.inject({
+      method: "GET",
+      url: `/billing/${ORG_A}`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      tier: "free",
+      commissionPercent: 10,
+      status: "expired",
+    });
+    expect(state.subscriptions[0]!.tier).toBe("pro");
+    await app.close();
+  });
+
+  it.each([
+    ["price amount", { price_amount: 28 }],
+    ["price currency", { price_currency: "eur" }],
+    ["pay currency", { pay_currency: "usdcsol" }],
+    ["invoice ID", { invoice_id: "another-invoice" }],
+  ])("rejects a mismatched %s", async (_label, override) => {
+    const app = await createApp();
+    const response = await sendWebhook(app, makePayload(override));
+
     expect(response.statusCode).toBe(400);
-    expect(state.appliedUpdateCount).toBe(0);
-    expect(state.subscription.status).toBe("pending");
+    expect(state.subscriptions[0]!.tier).toBe("free");
+    expect(state.attempts[0]!.status).toBe("pending");
+    await app.close();
+  });
+
+  it("rejects an unknown provider status instead of treating it as pending", async () => {
+    const app = await createApp();
+    const response = await sendWebhook(
+      app,
+      makePayload({ payment_status: "mystery_status" }),
+    );
+
+    expect(response.statusCode).toBe(400);
+    expect(state.subscriptions[0]!.tier).toBe("free");
+    expect(state.attempts[0]!.status).toBe("pending");
+    await app.close();
+  });
+
+  it("rejects an order whose encoded organization differs from the stored attempt", async () => {
+    const app = await createApp();
+    const response = await sendWebhook(
+      app,
+      makePayload({
+        order_id: `netthouse:${ORG_B}:pro:${ATTEMPT_ID}`,
+      }),
+    );
+
+    expect(response.statusCode).toBe(404);
+    expect(state.subscriptions[0]!.tier).toBe("free");
+    expect(state.attempts[0]!.status).toBe("pending");
+    await app.close();
+  });
+
+  it("does not extend an already active period when a different payment ID is refunded", async () => {
+    const periodEnd = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
+    state.subscriptions[0] = makeSubscription({
+      tier: "pro",
+      status: "active",
+      currentPeriodEnd: periodEnd,
+      periodSourceAttemptId: ATTEMPT_ID,
+      providerPaymentId: PAYMENT_ID,
+      providerOrderId: ORDER_ID,
+    });
+    state.attempts[0] = makeAttempt({
+      providerPaymentId: PAYMENT_ID,
+      status: "finished",
+    });
+    state.payments = [
+      {
+        id: "mock-activation-payment",
+        attemptId: ATTEMPT_ID,
+        provider: "nowpayments",
+        providerPaymentId: PAYMENT_ID,
+        parentPaymentId: null,
+        status: "finished",
+      },
+    ];
+    const before = { ...state.subscriptions[0] };
+    const app = await createApp();
+    const response = await sendWebhook(
+      app,
+      makePayload({
+        payment_id: "np-non-activating-redeposit",
+        parent_payment_id: PAYMENT_ID,
+        payment_status: "refunded",
+      }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(state.subscriptions[0]).toEqual(before);
+    expect(state.attempts[0]!.status).toBe("finished");
+    await app.close();
+  });
+  it("does not revoke a backfilled legacy period when only the invoice ID matches a refund", async () => {
+    const periodEnd = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
+    const legacyInvoiceId = "np-legacy-invoice-456";
+    state.subscriptions[0] = makeSubscription({
+      tier: "pro",
+      provider: "nowpayments",
+      providerPaymentId: legacyInvoiceId,
+      providerOrderId: ORDER_ID,
+      status: "active",
+      currentPeriodEnd: periodEnd,
+      periodSourceAttemptId: ATTEMPT_ID,
+    });
+    state.attempts[0] = makeAttempt({
+      providerInvoiceId: null,
+      providerPaymentId: null,
+      status: "finished",
+    });
+    const before = { ...state.subscriptions[0] };
+    const app = await createApp();
+    const response = await sendWebhook(
+      app,
+      makePayload({
+        payment_id: "np-unrelated-payment-789",
+        invoice_id: legacyInvoiceId,
+        payment_status: "refunded",
+      }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(state.subscriptions[0]).toEqual(before);
+    expect(state.attempts[0]!.status).toBe("finished");
+    await app.close();
+  });
+
+  it("revokes a backfilled legacy period when its exact payment ID is refunded", async () => {
+    const periodEnd = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
+    const legacyPaymentId = "np-legacy-activating-payment-456";
+    state.subscriptions[0] = makeSubscription({
+      tier: "pro",
+      provider: "nowpayments",
+      providerPaymentId: legacyPaymentId,
+      providerOrderId: ORDER_ID,
+      status: "active",
+      currentPeriodEnd: periodEnd,
+      periodSourceAttemptId: ATTEMPT_ID,
+    });
+    state.attempts[0] = makeAttempt({
+      providerInvoiceId: null,
+      providerPaymentId: null,
+      status: "finished",
+    });
+    const app = await createApp();
+    const response = await sendWebhook(
+      app,
+      makePayload({
+        payment_id: legacyPaymentId,
+        invoice_id: "np-legacy-invoice-456",
+        payment_status: "refunded",
+      }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(state.subscriptions[0]!.tier).toBe("free");
+    expect(state.subscriptions[0]!.status).toBe("refunded");
+    expect(state.subscriptions[0]!.currentPeriodEnd!.getTime()).toBeLessThanOrEqual(
+      Date.now(),
+    );
+    expect(state.attempts[0]!.status).toBe("refunded");
     await app.close();
   });
 });

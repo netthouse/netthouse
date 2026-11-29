@@ -179,6 +179,13 @@ export default function MobileNavigation({
             </nav>
 
             <div className="mt-auto border-t border-slate-700 pt-4">
+              <a
+                href="mailto:support@netthouse.com"
+                className="mb-3 flex min-h-11 flex-col justify-center rounded-lg px-3 text-slate-300 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+              >
+                <span className="text-sm">{t.common.contactSupport}</span>
+                <span className="mt-1 text-xs text-slate-400">support@netthouse.com</span>
+              </a>
               <SignOutButton>
                 <button className="min-h-11 w-full rounded-lg px-3 text-left text-sm text-slate-300 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400">
                   {t.signOut}

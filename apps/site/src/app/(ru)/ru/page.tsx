@@ -201,6 +201,12 @@ export default function HomePageRU() {
               <p className="text-sm text-slate-500">
                 Платёжная инфраструктура для AI-агентов.
               </p>
+              <a
+                href="mailto:support@netthouse.com"
+                className="mt-3 inline-block text-sm text-slate-500 underline-offset-4 hover:text-slate-900 hover:underline"
+              >
+                support@netthouse.com
+              </a>
             </div>
            <FooterCol
   title="Продукт"

@@ -416,6 +416,16 @@ HTTP/1.1 200 OK
           </section>
         </main>
       </div>
+      <footer className="border-t border-slate-200 bg-white">
+        <div className="mx-auto max-w-6xl px-6 py-6 text-sm text-slate-500">
+          <a
+            href="mailto:support@netthouse.com"
+            className="underline-offset-4 hover:text-slate-900 hover:underline"
+          >
+            Поддержка: support@netthouse.com
+          </a>
+        </div>
+      </footer>
     </div>
   );
 }
