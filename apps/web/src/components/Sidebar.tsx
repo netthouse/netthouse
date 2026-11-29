@@ -48,7 +48,7 @@ export default function Sidebar({
         <LanguageSwitcher locale={locale} />
       </div>
 
-      <nav className="min-h-0 flex-1 overflow-y-auto space-y-1">
+      <nav className="sidebar-nav-scroll min-h-0 flex-1 overflow-y-auto space-y-1">
         {navItems.map((item) => {
           const isActive =
             item.href === "/"
