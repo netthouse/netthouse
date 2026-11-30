@@ -127,7 +127,7 @@ CREATE TABLE "x402_facilitator_settlements" (
 --> statement-breakpoint
 ALTER TABLE "x402_facilitator_credentials" ADD CONSTRAINT "x402_facilitator_credentials_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "x402_facilitator_org_limits" ADD CONSTRAINT "x402_facilitator_org_limits_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "x402_facilitator_request_quotas" ADD CONSTRAINT "x402_facilitator_request_quotas_credential_id_x402_facilitator_credentials_id_fk" FOREIGN KEY ("credential_id") REFERENCES "public"."x402_facilitator_credentials"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "x402_facilitator_request_quotas" ADD CONSTRAINT "x402_facilitator_request_quotas_credential_fk" FOREIGN KEY ("credential_id") REFERENCES "public"."x402_facilitator_credentials"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "x402_facilitator_resources" ADD CONSTRAINT "x402_facilitator_resources_org_id_organizations_id_fk" FOREIGN KEY ("org_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "x402_facilitator_credentials_key_hash_unique" ON "x402_facilitator_credentials" USING btree ("key_hash");--> statement-breakpoint
 CREATE INDEX "x402_facilitator_credentials_org_active_idx" ON "x402_facilitator_credentials" USING btree ("org_id","is_active");--> statement-breakpoint

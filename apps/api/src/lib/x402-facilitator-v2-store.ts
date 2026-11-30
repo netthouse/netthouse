@@ -50,6 +50,7 @@ const defaultClient = client as unknown as SqlClient;
 const validRawAmount = /^(0|[1-9][0-9]{0,77})$/;
 const validHash = /^[a-f0-9]{64}$/i;
 const validAddress = /^0x[a-fA-F0-9]{40}$/;
+const validEvmTransactionHash = /^0x[a-fA-F0-9]{64}$/;
 const scopeValues = new Set<FacilitatorScope>([
   "facilitator:verify",
   "facilitator:settle",
@@ -162,11 +163,8 @@ function mapSafeResult(value: unknown): X402SettleResult | undefined {
   if (typeof raw.success !== "boolean") return undefined;
   const safe: X402SettleResult = { success: raw.success };
   if (typeof raw.payer === "string" && validAddress.test(raw.payer)) safe.payer = raw.payer;
-  if (
-    typeof raw.transaction === "string" &&
-    /^(0x[a-fA-F0-9]{64}|[1-9A-HJ-NP-Za-km-z]{87,88})$/.test(raw.transaction)
-  ) {
-    safe.transaction = raw.transaction;
+  if (typeof raw.transaction === "string" && validEvmTransactionHash.test(raw.transaction)) {
+    safe.transaction = raw.transaction.toLowerCase();
   }
   if (typeof raw.network === "string" && /^[a-z0-9:-]{1,80}$/i.test(raw.network)) {
     safe.network = raw.network;
@@ -254,9 +252,9 @@ function duplicateOrConflict(row: SqlRow, input: ReservationInput): SettlementRe
   const record = mapSettlement(row);
   if (!record) return { kind: "unavailable" };
   if (
-    record.orgId !== input.orgId ||
-    record.resourceId !== input.resourceId ||
-    record.requestHash !== input.requestHash
+    record.orgId.toLowerCase() !== input.orgId.toLowerCase() ||
+    record.resourceId.toLowerCase() !== input.resourceId.toLowerCase() ||
+    record.requestHash.toLowerCase() !== input.requestHash.toLowerCase()
   ) {
     return { kind: "conflict" };
   }
@@ -266,11 +264,8 @@ function duplicateOrConflict(row: SqlRow, input: ReservationInput): SettlementRe
 function persistenceSafeResult(result: X402SettleResult): X402SettleResult {
   const safe: X402SettleResult = { success: result.success === true };
   if (typeof result.payer === "string" && validAddress.test(result.payer)) safe.payer = result.payer;
-  if (
-    typeof result.transaction === "string" &&
-    /^(0x[a-fA-F0-9]{64}|[1-9A-HJ-NP-Za-km-z]{87,88})$/.test(result.transaction)
-  ) {
-    safe.transaction = result.transaction;
+  if (typeof result.transaction === "string" && validEvmTransactionHash.test(result.transaction)) {
+    safe.transaction = result.transaction.toLowerCase();
   }
   if (typeof result.network === "string" && /^[a-z0-9:-]{1,80}$/i.test(result.network)) {
     safe.network = result.network;

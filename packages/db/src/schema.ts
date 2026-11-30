@@ -558,9 +558,7 @@ export const x402FacilitatorRequestQuotas = pgTable(
   "x402_facilitator_request_quotas",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    credentialId: uuid("credential_id")
-      .notNull()
-      .references(() => x402FacilitatorCredentials.id, { onDelete: "cascade" }),
+    credentialId: uuid("credential_id").notNull(),
     operation: varchar("operation", { length: 10 }).notNull(),
     windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
     requestCount: integer("request_count").notNull().default(0),
@@ -569,6 +567,11 @@ export const x402FacilitatorRequestQuotas = pgTable(
       .defaultNow(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.credentialId],
+      foreignColumns: [x402FacilitatorCredentials.id],
+      name: "x402_facilitator_request_quotas_credential_fk",
+    }).onDelete("cascade"),
     uniqueIndex("x402_facilitator_request_quotas_window_unique").on(
       t.credentialId,
       t.operation,

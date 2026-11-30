@@ -278,6 +278,33 @@ describe("durable x402 v2 facilitator Postgres adapter (mock SQL only)", () => {
     expect(usage.get(`global|global|${day}`)?.reserved).toBe(950n);
   });
 
+  it("treats request hashes with different hex casing as the same replay", async () => {
+    const { client } = makeSqlClient((query) => {
+      if (query.includes("from x402_facilitator_global_controls")) return [{ id: 1 }];
+      if (query.includes("from x402_facilitator_settlements")) {
+        return [{
+          id: SETTLEMENT_ID,
+          org_id: ORG_ID,
+          resource_id: RESOURCE_ID,
+          fingerprint: "a".repeat(64),
+          request_hash: "b".repeat(64),
+          status: "pending",
+        }];
+      }
+      return [];
+    });
+
+    const result = await createX402V2FacilitatorDbStore(client).reserveSettlement({
+      ...reservationInput(),
+      requestHash: "B".repeat(64),
+    });
+
+    expect(result).toMatchObject({
+      kind: "duplicate",
+      record: { id: SETTLEMENT_ID, requestHash: "b".repeat(64) },
+    });
+  });
+
   it("commits the buffered estimate on completion and persists only safe provider fields", async () => {
     const { client, calls } = makeSqlClient((query) => {
       if (query.includes("from x402_facilitator_global_controls")) return [{ id: 1 }];
@@ -303,7 +330,7 @@ describe("durable x402 v2 facilitator Postgres adapter (mock SQL only)", () => {
     await createX402V2FacilitatorDbStore(client).completeSettlement(SETTLEMENT_ID, {
       success: true,
       payer: "0x3333333333333333333333333333333333333333",
-      transaction: `0x${"e".repeat(64)}`,
+      transaction: `0x${"E".repeat(64)}`,
       network: NETWORK,
       amount: "5000",
       errorMessage: "provider internal secret",
@@ -316,6 +343,8 @@ describe("durable x402 v2 facilitator Postgres adapter (mock SQL only)", () => {
     const settlementUpdate = calls.find((call) => call.query.toLowerCase().startsWith("update x402_facilitator_settlements"));
     expect(settlementUpdate?.parameters[1]).toBe("confirmed");
     const persisted = JSON.parse(String(settlementUpdate?.parameters[2])) as Record<string, unknown>;
+    expect(persisted.transaction).toBe(`0x${"e".repeat(64)}`);
+    expect(settlementUpdate?.parameters[3]).toBe(`0x${"e".repeat(64)}`);
     expect(persisted).not.toHaveProperty("errorMessage");
     expect(persisted).not.toHaveProperty("extra");
     expect(JSON.stringify(persisted)).not.toContain("secret");
@@ -343,6 +372,35 @@ describe("durable x402 v2 facilitator Postgres adapter (mock SQL only)", () => {
 
     await expect(createX402V2FacilitatorDbStore(client).completeSettlement(SETTLEMENT_ID, {
       success: true,
+      network: NETWORK,
+      amount: "5000",
+    })).rejects.toThrow("Settlement success result does not match reservation");
+    expect(calls.some((call) => call.query.toLowerCase().startsWith("update x402_facilitator_gas_usage"))).toBe(false);
+  });
+
+  it("rejects a base58 transaction identifier for a Base EVM settlement", async () => {
+    const { client, calls } = makeSqlClient((query) => {
+      if (query.includes("from x402_facilitator_global_controls")) return [{ id: 1 }];
+      if (query.includes("from x402_facilitator_settlements")) {
+        return [{
+          id: SETTLEMENT_ID,
+          org_id: ORG_ID,
+          credential_id: CREDENTIAL_ID,
+          environment: "test",
+          network: NETWORK,
+          amount_raw: "5000",
+          gas_budget_day: new Date().toISOString().slice(0, 10),
+          budget_reservation_raw: "110",
+          gas_budget_state: "reserved",
+          status: "pending",
+        }];
+      }
+      return [];
+    });
+
+    await expect(createX402V2FacilitatorDbStore(client).completeSettlement(SETTLEMENT_ID, {
+      success: true,
+      transaction: "A".repeat(88),
       network: NETWORK,
       amount: "5000",
     })).rejects.toThrow("Settlement success result does not match reservation");

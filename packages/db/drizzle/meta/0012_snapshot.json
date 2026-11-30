@@ -1,5 +1,5 @@
 {
-  "id": "b356cc08-eaf4-42b3-9247-6fa6ba67be11",
+  "id": "46b94cf0-cb6d-498e-9e53-2a24d9f83d16",
   "prevId": "311975e8-c356-452c-aefb-b52de686b88b",
   "version": "7",
   "dialect": "postgresql",
@@ -1689,8 +1689,8 @@
         }
       },
       "foreignKeys": {
-        "x402_facilitator_request_quotas_credential_id_x402_facilitator_credentials_id_fk": {
-          "name": "x402_facilitator_request_quotas_credential_id_x402_facilitator_credentials_id_fk",
+        "x402_facilitator_request_quotas_credential_fk": {
+          "name": "x402_facilitator_request_quotas_credential_fk",
           "tableFrom": "x402_facilitator_request_quotas",
           "tableTo": "x402_facilitator_credentials",
           "columnsFrom": [
