@@ -64,6 +64,16 @@ export default async function BillingPage() {
         ? L.refunded
         : L.active;
 
+  const daysUntilPeriodEnd = periodEnd
+    ? Math.ceil((periodEnd.getTime() - Date.now()) / (24 * 60 * 60 * 1000))
+    : null;
+  const shouldShowRenewalReminder =
+    isPaidTier &&
+    billing.status === "active" &&
+    daysUntilPeriodEnd !== null &&
+    daysUntilPeriodEnd >= 0 &&
+    daysUntilPeriodEnd <= 7;
+
 
   const plans = [
     { id: "free", name: L.free, price: 0, commission: 10, desc: L.freeDesc },
@@ -91,6 +101,14 @@ export default async function BillingPage() {
           {formattedPeriodEnd && billing.status !== "refunded" && (
             <p className="mt-1">
               {billing.status === "expired" ? L.periodEnded : L.activeThrough}: {formattedPeriodEnd}
+            </p>
+          )}
+          {shouldShowRenewalReminder && (
+            <p
+              role="status"
+              className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900"
+            >
+              {L.renewalReminder}
             </p>
           )}
           {isPaidTier && <p className="mt-2 text-slate-600">{L.manualRenewalNotice}</p>}
