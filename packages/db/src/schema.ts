@@ -11,7 +11,9 @@ import {
   boolean,
   unique,
   foreignKey,
+  check,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 export const organizations = pgTable("organizations", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -329,5 +331,319 @@ export const subscriptions = pgTable(
       ],
       name: "subscriptions_period_source_attempt_org_fk",
     }).onDelete("restrict"),
+  ],
+);
+
+export const x402FacilitatorCredentials = pgTable(
+  "x402_facilitator_credentials",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    name: varchar("name", { length: 100 }).notNull(),
+    // Only SHA-256 of a one-time shown secret is persisted.
+    keyHash: varchar("key_hash", { length: 64 }).notNull(),
+    environment: varchar("environment", { length: 8 }).notNull(),
+    scopes: jsonb("scopes").$type<string[]>().notNull().default([]),
+    dailyGasLimitRaw: numeric("daily_gas_limit_raw", {
+      precision: 78,
+      scale: 0,
+    }),
+    requestLimitPerMinute: integer("request_limit_per_minute"),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("x402_facilitator_credentials_key_hash_unique").on(t.keyHash),
+    index("x402_facilitator_credentials_org_active_idx").on(t.orgId, t.isActive),
+    check(
+      "x402_facilitator_credentials_environment_check",
+      sql`${t.environment} in ('test', 'live')`,
+    ),
+    check(
+      "x402_facilitator_credentials_scopes_array_check",
+      sql`jsonb_typeof(${t.scopes}) = 'array'`,
+    ),
+    check(
+      "x402_facilitator_credentials_gas_limit_check",
+      sql`${t.dailyGasLimitRaw} is null or ${t.dailyGasLimitRaw} > 0`,
+    ),
+    check(
+      "x402_facilitator_credentials_request_limit_check",
+      sql`${t.requestLimitPerMinute} is null or ${t.requestLimitPerMinute} > 0`,
+    ),
+  ],
+);
+
+export const x402FacilitatorResources = pgTable(
+  "x402_facilitator_resources",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    method: varchar("method", { length: 10 }).notNull().default("GET"),
+    url: varchar("url", { length: 2048 }).notNull(),
+    scheme: varchar("scheme", { length: 32 }).notNull().default("exact"),
+    network: varchar("network", { length: 80 }).notNull(),
+    asset: varchar("asset", { length: 42 }).notNull(),
+    amountRaw: numeric("amount_raw", { precision: 78, scale: 0 }).notNull(),
+    payTo: varchar("pay_to", { length: 42 }).notNull(),
+    maxTimeoutSeconds: integer("max_timeout_seconds").notNull(),
+    extra: jsonb("extra")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    // Avoid indexing full URLs: long or multibyte values can exceed PostgreSQL's btree key limit.
+    index("x402_facilitator_resources_org_method_idx").on(t.orgId, t.method),
+    index("x402_facilitator_resources_org_active_idx").on(t.orgId, t.isActive),
+    check("x402_facilitator_resources_method_check", sql`${t.method} = 'GET'`),
+    check("x402_facilitator_resources_scheme_check", sql`${t.scheme} = 'exact'`),
+    check("x402_facilitator_resources_amount_check", sql`${t.amountRaw} > 0`),
+    check(
+      "x402_facilitator_resources_timeout_check",
+      sql`${t.maxTimeoutSeconds} between 1 and 300`,
+    ),
+    check(
+      "x402_facilitator_resources_extra_object_check",
+      sql`jsonb_typeof(${t.extra}) = 'object'`,
+    ),
+  ],
+);
+
+/** Empty limits intentionally fail closed until an operator configures them. */
+export const x402FacilitatorGlobalControls = pgTable(
+  "x402_facilitator_global_controls",
+  {
+    id: integer("id").primaryKey().default(1),
+    dailyGasLimitRaw: numeric("daily_gas_limit_raw", {
+      precision: 78,
+      scale: 0,
+    }),
+    isEnabled: boolean("is_enabled").notNull().default(false),
+    emergencyStop: boolean("emergency_stop").notNull().default(true),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    check("x402_facilitator_global_controls_singleton_check", sql`${t.id} = 1`),
+    check(
+      "x402_facilitator_global_controls_gas_limit_check",
+      sql`${t.dailyGasLimitRaw} is null or ${t.dailyGasLimitRaw} > 0`,
+    ),
+  ],
+);
+
+/** One explicitly configured Netthouse gas wallet per environment and network. */
+export const x402FacilitatorNetworkControls = pgTable(
+  "x402_facilitator_network_controls",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    environment: varchar("environment", { length: 8 }).notNull(),
+    network: varchar("network", { length: 80 }).notNull(),
+    walletAddress: varchar("wallet_address", { length: 42 }).notNull(),
+    dailyGasLimitRaw: numeric("daily_gas_limit_raw", {
+      precision: 78,
+      scale: 0,
+    }),
+    gasReservationBufferBps: integer("gas_reservation_buffer_bps"),
+    isEnabled: boolean("is_enabled").notNull().default(false),
+    emergencyStop: boolean("emergency_stop").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("x402_facilitator_network_controls_environment_network_unique").on(
+      t.environment,
+      t.network,
+    ),
+    check(
+      "x402_facilitator_network_controls_environment_check",
+      sql`${t.environment} in ('test', 'live')`,
+    ),
+    check(
+      "x402_facilitator_network_controls_wallet_address_check",
+      sql`${t.walletAddress} ~ '^0x[a-fA-F0-9]{40}$'`,
+    ),
+    check(
+      "x402_facilitator_network_controls_gas_limit_check",
+      sql`${t.dailyGasLimitRaw} is null or ${t.dailyGasLimitRaw} > 0`,
+    ),
+    check(
+      "x402_facilitator_network_controls_gas_buffer_check",
+      sql`${t.gasReservationBufferBps} is null or ${t.gasReservationBufferBps} >= 0`,
+    ),
+  ],
+);
+
+export const x402FacilitatorOrgLimits = pgTable(
+  "x402_facilitator_org_limits",
+  {
+    orgId: uuid("org_id")
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    dailyGasLimitRaw: numeric("daily_gas_limit_raw", {
+      precision: 78,
+      scale: 0,
+    }),
+    isEnabled: boolean("is_enabled").notNull().default(false),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    check(
+      "x402_facilitator_org_limits_gas_limit_check",
+      sql`${t.dailyGasLimitRaw} is null or ${t.dailyGasLimitRaw} > 0`,
+    ),
+  ],
+);
+
+export const x402FacilitatorGasUsage = pgTable(
+  "x402_facilitator_gas_usage",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    scopeType: varchar("scope_type", { length: 20 }).notNull(),
+    scopeKey: varchar("scope_key", { length: 128 }).notNull(),
+    usageDay: varchar("usage_day", { length: 10 }).notNull(),
+    reservedGasRaw: numeric("reserved_gas_raw", { precision: 78, scale: 0 })
+      .notNull()
+      .default("0"),
+    committedGasRaw: numeric("committed_gas_raw", { precision: 78, scale: 0 })
+      .notNull()
+      .default("0"),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("x402_facilitator_gas_usage_scope_day_unique").on(
+      t.scopeType,
+      t.scopeKey,
+      t.usageDay,
+    ),
+    index("x402_facilitator_gas_usage_day_idx").on(t.usageDay),
+    check(
+      "x402_facilitator_gas_usage_scope_type_check",
+      sql`${t.scopeType} in ('credential', 'organization', 'global', 'network')`,
+    ),
+    check(
+      "x402_facilitator_gas_usage_nonnegative_check",
+      sql`${t.reservedGasRaw} >= 0 and ${t.committedGasRaw} >= 0`,
+    ),
+  ],
+);
+
+export const x402FacilitatorRequestQuotas = pgTable(
+  "x402_facilitator_request_quotas",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    credentialId: uuid("credential_id")
+      .notNull()
+      .references(() => x402FacilitatorCredentials.id, { onDelete: "cascade" }),
+    operation: varchar("operation", { length: 10 }).notNull(),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    requestCount: integer("request_count").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("x402_facilitator_request_quotas_window_unique").on(
+      t.credentialId,
+      t.operation,
+      t.windowStart,
+    ),
+    index("x402_facilitator_request_quotas_window_start_idx").on(t.windowStart),
+    check(
+      "x402_facilitator_request_quotas_operation_check",
+      sql`${t.operation} in ('verify', 'settle', 'status')`,
+    ),
+    check("x402_facilitator_request_quotas_count_check", sql`${t.requestCount} >= 0`),
+  ],
+);
+
+// Snapshot owner IDs without foreign keys so settlement history survives key/resource deletion.
+export const x402FacilitatorSettlements = pgTable(
+  "x402_facilitator_settlements",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    orgId: uuid("org_id").notNull(),
+    credentialId: uuid("credential_id").notNull(),
+    resourceId: uuid("resource_id").notNull(),
+    environment: varchar("environment", { length: 8 }).notNull(),
+    network: varchar("network", { length: 80 }).notNull(),
+    fingerprint: varchar("fingerprint", { length: 64 }).notNull(),
+    requestHash: varchar("request_hash", { length: 64 }).notNull(),
+    status: varchar("status", { length: 16 }).notNull().default("pending"),
+    amountRaw: numeric("amount_raw", { precision: 78, scale: 0 }).notNull(),
+    estimatedGasRaw: numeric("estimated_gas_raw", {
+      precision: 78,
+      scale: 0,
+    }).notNull(),
+    budgetReservationRaw: numeric("budget_reservation_raw", {
+      precision: 78,
+      scale: 0,
+    }).notNull(),
+    gasBudgetDay: varchar("gas_budget_day", { length: 10 }).notNull(),
+    actualGasRaw: numeric("actual_gas_raw", { precision: 78, scale: 0 }),
+    gasBudgetState: varchar("gas_budget_state", { length: 12 })
+      .notNull()
+      .default("reserved"),
+    transactionHash: varchar("transaction_hash", { length: 132 }),
+    payerAddress: varchar("payer_address", { length: 128 }),
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    safeErrorCode: varchar("safe_error_code", { length: 100 }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("x402_facilitator_settlements_fingerprint_unique").on(t.fingerprint),
+    uniqueIndex("x402_facilitator_settlements_tx_hash_unique")
+      .on(t.transactionHash)
+      .where(sql`${t.transactionHash} is not null`),
+    index("x402_facilitator_settlements_org_created_idx").on(t.orgId, t.createdAt),
+    index("x402_facilitator_settlements_status_updated_idx").on(t.status, t.updatedAt),
+    check(
+      "x402_facilitator_settlements_environment_check",
+      sql`${t.environment} in ('test', 'live')`,
+    ),
+    check(
+      "x402_facilitator_settlements_status_check",
+      sql`${t.status} in ('pending', 'submitted', 'confirmed', 'failed', 'unknown')`,
+    ),
+    check(
+      "x402_facilitator_settlements_gas_state_check",
+      sql`${t.gasBudgetState} in ('reserved', 'consumed', 'released')`,
+    ),
+    check(
+      "x402_facilitator_settlements_nonnegative_amounts_check",
+      sql`${t.amountRaw} > 0 and ${t.estimatedGasRaw} > 0 and (${t.actualGasRaw} is null or ${t.actualGasRaw} >= 0)`,
+    ),
   ],
 );

@@ -134,6 +134,7 @@ export type SettlementReservationResult =
         | "limits_unconfigured"
         | "per_key_limit"
         | "per_org_limit"
+        | "network_limit"
         | "global_limit"
         | "wallet_balance_low";
     }
@@ -495,7 +496,7 @@ export function x402V2FacilitatorContractRoutes(deps: X402V2FacilitatorDependenc
             throw new RequestError(503, "SETTLEMENT_CLAIM_UNAVAILABLE", "Settlement claim unavailable");
           }
           if (reservation.kind === "blocked") {
-            const status = reservation.reason === "per_key_limit" || reservation.reason === "per_org_limit" || reservation.reason === "global_limit" ? 429 : 503;
+            const status = reservation.reason === "per_key_limit" || reservation.reason === "per_org_limit" || reservation.reason === "network_limit" || reservation.reason === "global_limit" ? 429 : 503;
             return reply.status(status).send({ error: "Settlement blocked by gas safety policy", code: `GAS_POLICY_${reservation.reason.toUpperCase()}` });
           }
           if (reservation.kind === "duplicate") {

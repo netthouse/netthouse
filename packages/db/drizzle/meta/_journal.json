@@ -85,6 +85,13 @@
       "when": 1795974276291,
       "tag": "0011_add_subscription_payment_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796033728806,
+      "tag": "0012_x402_facilitator_storage",
+      "breakpoints": true
     }
   ]
 }

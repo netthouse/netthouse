@@ -403,7 +403,7 @@ describe("x402 v2 facilitator contract (mock-only)", () => {
     expect(invalid.provider.estimateGasRaw).not.toHaveBeenCalled();
     expect(invalid.provider.settle).not.toHaveBeenCalled();
 
-    for (const reason of ["per_key_limit", "per_org_limit", "global_limit"] as const) {
+    for (const reason of ["per_key_limit", "per_org_limit", "network_limit", "global_limit"] as const) {
       const blocked = await trackedApp({ reserve: { kind: "blocked", reason } });
       const blockedResponse = await blocked.app.inject({
         method: "POST",
