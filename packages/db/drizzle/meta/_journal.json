@@ -40,57 +40,71 @@
     {
       "idx": 5,
       "version": "7",
+      "when": 1793000000000,
+      "tag": "0004_subscriptions_baseline",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
       "when": 1795598527607,
       "tag": "0005_add_subscription_provider_fields",
       "breakpoints": true
     },
     {
-      "idx": 6,
+      "idx": 7,
       "version": "7",
       "when": 1795605315563,
       "tag": "0006_add_subscription_payment_ids",
       "breakpoints": true
     },
     {
-      "idx": 7,
+      "idx": 8,
       "version": "7",
       "when": 1795890963012,
       "tag": "0007_add_x402_payment_events",
       "breakpoints": true
     },
     {
-      "idx": 8,
+      "idx": 9,
       "version": "7",
       "when": 1795892139047,
       "tag": "0008_add_account_names_and_currency",
       "breakpoints": true
     },
     {
-      "idx": 9,
+      "idx": 10,
       "version": "7",
       "when": 1795957003017,
       "tag": "0009_x402_payment_fingerprint_idempotency",
       "breakpoints": true
     },
     {
-      "idx": 10,
+      "idx": 11,
       "version": "7",
       "when": 1795962997422,
       "tag": "0010_add_x402_commission_settlements",
       "breakpoints": true
     },
     {
-      "idx": 11,
+      "idx": 12,
       "version": "7",
       "when": 1795974276291,
       "tag": "0011_add_subscription_payment_attempts",
       "breakpoints": true
     },
     {
-      "idx": 12,
+      "idx": 13,
       "version": "7",
       "when": 1796033728806,
       "tag": "0012_x402_facilitator_storage",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796151720445,
+      "tag": "0013_add_subscriptions_org_unique",
       "breakpoints": true
     }
   ]
