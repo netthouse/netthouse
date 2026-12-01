@@ -12,6 +12,10 @@ import {
 } from "@netthouse/db";
 import * as facilitator from "../facilitator/index.js";
 import {
+  getLegacyX402DisabledResponse,
+  isLegacyX402SettlementEnabled,
+} from "../lib/x402-settlement-guard.js";
+import {
   claimX402Settlement,
   writeX402Event,
   type X402EventInput,
@@ -190,6 +194,11 @@ export async function x402Middleware(
   reply: FastifyReply,
   config: X402Config
 ): Promise<boolean> {
+  if (!isLegacyX402SettlementEnabled(NETWORK)) {
+    reply.status(503).send(getLegacyX402DisabledResponse(NETWORK));
+    return false;
+  }
+
   if (config.orgId) {
     const org = await db
       .select({ isSuspended: organizations.isSuspended })

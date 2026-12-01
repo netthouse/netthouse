@@ -8,6 +8,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { base, baseSepolia } from "viem/chains";
 import { verify as sdkVerify, settle as sdkSettle } from "x402/facilitator";
 import type { PaymentPayload, PaymentRequirements } from "x402/types";
+import { assertLegacyX402SettlementEnabled } from "../lib/x402-settlement-guard.js";
 
 const NETWORK = process.env.X402_NETWORK ?? "base-sepolia";
 const CHAIN: Chain = NETWORK === "base" ? base : baseSepolia;
@@ -62,6 +63,8 @@ export async function settle(
   payload: PaymentPayload,
   requirements: PaymentRequirements
 ) {
+  assertLegacyX402SettlementEnabled(NETWORK);
+  assertLegacyX402SettlementEnabled(requirements.network);
   const client = getClient() as any;
   return sdkSettle(client, payload, requirements);
 }

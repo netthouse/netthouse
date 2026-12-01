@@ -73,6 +73,32 @@ describe("x402Middleware", () => {
     expect(sentHeaders["X-PAYMENT-REQUIREMENTS"]).toBeDefined();
   });
 
+  it("fails closed on Base mainnet before issuing a challenge or settling", async () => {
+    vi.stubEnv("X402_NETWORK", "base");
+    vi.resetModules();
+
+    try {
+      const { x402Middleware: mainnetMiddleware } = await import(
+        "../src/middleware/x402.js"
+      );
+      const facilitator = await import("../src/facilitator/index.js");
+      const { req, reply, result } = makeReqReply();
+      const paid = await mainnetMiddleware(req, reply, {
+        amount: "100000",
+        description: "Mainnet guard test",
+      });
+
+      expect(paid).toBe(false);
+      expect(result().statusCode).toBe(503);
+      expect(result().body.code).toBe("X402_MAINNET_SETTLEMENT_DISABLED");
+      expect(facilitator.verify).not.toHaveBeenCalled();
+      expect(facilitator.settle).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
   it("buildRequirements helper builds correct requirements", async () => {
     const { buildRequirements } = await import("../src/middleware/x402.js");
     const reqs = buildRequirements("/premium/data", {

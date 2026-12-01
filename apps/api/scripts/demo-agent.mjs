@@ -31,7 +31,7 @@ async function main() {
   }
 
   // Шаг 2: выбираем первый USDC-ресурс на base-sepolia
-    const NETWORK = process.env.X402_NETWORK ?? "base";
+  const NETWORK = process.env.X402_NETWORK ?? "base-sepolia";
   const target = catalog.find((i) =>
     i.accepts.some((r) => r.network === NETWORK && r.asset)
   );
