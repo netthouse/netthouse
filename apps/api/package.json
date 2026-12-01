@@ -8,7 +8,7 @@
     "start": "tsx src/index.ts",
     "build": "echo 'no build'",
     "typecheck": "tsc --noEmit",
-    "lint": "echo 'no lint yet'",
+    "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" \"vitest.config.ts\"",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -29,10 +29,14 @@
     "zod": "^3.23.0"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@types/node": "^20.0.0",
     "drizzle-kit": "^0.30.0",
+    "eslint": "9.39.5",
+    "globals": "^16.4.0",
     "tsx": "^4.0.0",
     "typescript": "^5.0.0",
+    "typescript-eslint": "^8.74.0",
     "vitest": "^5.0.5"
   }
 }
