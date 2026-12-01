@@ -97,7 +97,7 @@ export default function DocsPageRU() {
                 <Code lang="typescript">{`import { generatePrivateKey } from "viem/accounts";
 const privateKey = generatePrivateKey(); // 0x...`}</Code>
                 <p className="mt-2 text-sm text-slate-500">
-                  Пополните его USDC в сети Base (mainnet или тестовый Sepolia).
+                  Используйте только тестовый USDC в Base Sepolia; API должен быть настроен с X402_NETWORK=base-sepolia. Settlement Netthouse в Base mainnet временно отключён до внедрения лимитов расходов и аварийного выключателя.
                 </p>
               </div>
 
@@ -137,15 +137,15 @@ const client = createX402Client({
 const catalog = await client.discover(API_URL);
 console.log("Найдено ресурсов:", catalog.length);
 // → Найдено ресурсов: 4
-// → • /premium/data — 0.10 USDC в сети base
-// → • /market-data — 0.05 USDC в сети base
-// → • /agent-news — 0.10 USDC в сети base
-// → • /fx-rates — 0.25 USDC в сети base
+// → • /premium/data — 0.10 USDC в сети base-sepolia
+// → • /market-data — 0.05 USDC в сети base-sepolia
+// → • /agent-news — 0.10 USDC в сети base-sepolia
+// → • /fx-rates — 0.25 USDC в сети base-sepolia
 
 
-// 2. Выбираем ресурс (первый с USDC в Base)
+// 2. Выбираем ресурс (первый с USDC в Base Sepolia)
 const target = catalog.find(i =>
-  i.accepts.some(r => r.network === "base" && r.asset)
+  i.accepts.some(r => r.network === "base-sepolia" && r.asset)
 );
 const url = \`\${API_URL}\${target.resource}\`;
 
@@ -191,7 +191,7 @@ resp = requests.get(f"{API_URL}/premium/data")
 assert resp.status_code == 402
 
 requirements = resp.json()["requirements"]
-# → { scheme: "exact", network: "base", payTo: "0x...", maxAmountRequired: "100000", ... }
+# → { scheme: "exact", network: "base-sepolia", payTo: "0x...", maxAmountRequired: "100000", ... }
 
 # 2. Подписываем авторизацию EIP-3009 (офф-чейн подпись для перевода USDC)
 # Это сложная часть — используйте x402-python SDK когда он появится
@@ -238,10 +238,10 @@ if resp.status_code == 200:
       "accepts": [
         {
           "scheme": "exact",
-          "network": "base",
+          "network": "base-sepolia",
           "payTo": "0x9CeceD626E30b60AaFDe7DFa65b6B4BD4c674a64",
           "maxAmountRequired": "100000",
-          "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
         }
       ]
     }
@@ -255,7 +255,7 @@ if resp.status_code == 200:
 
 # Ответ:
 HTTP/1.1 402 Payment Required
-x-payment-requirements: {"scheme":"exact","network":"base",...}
+x-payment-requirements: {"scheme":"exact","network":"base-sepolia",...}
 
 {
   "error": "Payment required",
@@ -284,12 +284,12 @@ HTTP/1.1 200 OK
 {
   "data": "Premium market insights: AI agent payments grew 340% in 2026",
   "pricePaid": "0.10 USDC",
-  "txHash": "0xad6259b0f3de40b2229bb313ff03d382271b08f7ffd0492fd82429c6675da67a",
-  "network": "base",
+  "txHash": "<sepolia-transaction-hash>",
+  "network": "base-sepolia",
   "paidAt": "2026-10-19T09:32:39.220Z"
 }`}</Code>
                 <p className="mt-2 text-sm text-slate-500">
-                  Проверьте транзакцию: <a href="https://basescan.org/tx/0xad6259b0f3de40b2229bb313ff03d382271b08f7ffd0492fd82429c6675da67a" className="text-blue-600 hover:underline" target="_blank">basescan.org/tx/0xad62...a67a</a>
+                  Проверьте транзакцию Base Sepolia на <a href="https://sepolia.basescan.org" className="text-blue-600 hover:underline" target="_blank">Sepolia Basescan</a>.
                 </p>
               </div>
             </div>
@@ -362,22 +362,22 @@ HTTP/1.1 200 OK
           <section id="live">
             <h2 className="text-2xl font-bold">Живой каталог</h2>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              Посмотрите что доступно прямо сейчас на production API:
+              Hosted x402 работает только в Base Sepolia при настройке X402_NETWORK=base-sepolia; иначе API вернёт 503. Settlement в Base mainnet отключён:
             </p>
             <Code>{`curl ${API}/discover | jq`}</Code>
             <p className="mt-4 text-slate-600">
-              Изучите каталог и оплачивайте API-вызовы стоимостью от 0.05 до 0.25 USDC. Транзакцию можно посмотреть на
- <a href="https://basescan.org" className="text-blue-600 hover:underline" target="_blank">basescan.org</a>.
+              Используйте тестовый USDC в Base Sepolia после соответствующей настройки API. Settlement в Base mainnet временно отключён до внедрения лимитов расходов и аварийного выключателя. Тестовые транзакции можно посмотреть на
+ <a href="https://sepolia.basescan.org" className="text-blue-600 hover:underline" target="_blank">Sepolia Basescan</a>.
             </p>
 
             <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Сеть</h4>
-                <p className="text-sm text-slate-600">Base (mainnet) / Base Sepolia (testnet)</p>
+                <p className="text-sm text-slate-600">Только Base Sepolia (нужна настройка API)</p>
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Валюта</h4>
-                <p className="text-sm text-slate-600">USDC (0x8335...2913 на mainnet)</p>
+                <p className="text-sm text-slate-600">Тестовый USDC: 0x036C...CF7e</p>
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Пример цены</h4>

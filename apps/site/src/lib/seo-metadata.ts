@@ -13,24 +13,24 @@ const COPY = {
     en: {
       title: "Netthouse | x402 Payments for AI Agents",
       description:
-        "Explore HTTP-native x402 payments, USDC on Base, double-entry ledger and clearing for AI-agent API workflows.",
+        "Explore HTTP-native x402 payments on Base Sepolia testnet, double-entry ledger and clearing for AI-agent API workflows.",
     },
     ru: {
       title: "Netthouse — x402-платежи для AI-агентов",
       description:
-        "Платёжная инфраструктура для HTTP x402: USDC на Base, двойная запись и клиринг для API-вызовов AI-агентов.",
+        "Платёжная инфраструктура для HTTP x402: тестовые платежи USDC в Base Sepolia, двойная запись и клиринг для API-вызовов AI-агентов.",
     },
   },
   docs: {
     en: {
       title: "Netthouse Docs | x402 API Payments",
       description:
-        "Integrate with Netthouse APIs using HTTP x402 payments. Explore USDC on Base, resource discovery and TypeScript examples.",
+        "Integrate with Netthouse APIs using HTTP x402 payments on Base Sepolia testnet. Explore resource discovery and TypeScript examples.",
     },
     ru: {
       title: "Документация Netthouse — x402 и API-платежи",
       description:
-        "Руководство по HTTP x402 для AI-агентов: платежи в USDC на Base, обнаружение ресурсов и примеры TypeScript.",
+        "Руководство по HTTP x402 для AI-агентов: тестовые платежи в USDC в Base Sepolia, обнаружение ресурсов и примеры TypeScript.",
     },
   },
 } as const;

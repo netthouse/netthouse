@@ -1,5 +1,9 @@
 import { FastifyInstance } from "fastify";
 import { x402Middleware } from "../middleware/x402.js";
+import {
+  getLegacyX402DisabledResponse,
+  isLegacyX402SettlementEnabled,
+} from "../lib/x402-settlement-guard.js";
 
 const NETWORK = process.env.X402_NETWORK ?? "base-sepolia";
 
@@ -108,7 +112,11 @@ export default async function premiumRoutes(fastify: FastifyInstance) {
   );
 
   // === /premium/requirements — требования оплаты для discovery ===
-  fastify.get("/premium/requirements", async (request) => {
+  fastify.get("/premium/requirements", async (_request, reply) => {
+    if (!isLegacyX402SettlementEnabled(NETWORK)) {
+      return reply.status(503).send(getLegacyX402DisabledResponse(NETWORK));
+    }
+
     const SELLER_ADDRESS = process.env.X402_SELLER_ADDRESS as string;
     const USDC_ADDRESS =
       NETWORK === "base"

@@ -93,7 +93,7 @@ export default function DocsPage() {
                 <Code lang="typescript">{`import { generatePrivateKey } from "viem/accounts";
 const privateKey = generatePrivateKey(); // 0x...`}</Code>
                 <p className="mt-2 text-sm text-slate-500">
-                  Fund it with USDC on Base (mainnet or Sepolia testnet).
+                  Use Base Sepolia testnet USDC only; the API must be configured with X402_NETWORK=base-sepolia. Netthouse Base mainnet settlement is temporarily disabled until spend limits and an emergency stop are enforced.
                 </p>
               </div>
 
@@ -133,15 +133,15 @@ const client = createX402Client({
 const catalog = await client.discover(API_URL);
 console.log("Found resources:", catalog.length);
 // → Found resources: 4
-// → • /premium/data — 0.10 USDC on base
-// → • /market-data — 0.05 USDC on base
-// → • /agent-news — 0.10 USDC on base
-// → • /fx-rates — 0.25 USDC on base
+// → • /premium/data — 0.10 USDC on base-sepolia
+// → • /market-data — 0.05 USDC on base-sepolia
+// → • /agent-news — 0.10 USDC on base-sepolia
+// → • /fx-rates — 0.25 USDC on base-sepolia
 
 
-// 2. Select a resource (first one with USDC on Base)
+// 2. Select a resource (first one with USDC on Base Sepolia)
 const target = catalog.find(i =>
-  i.accepts.some(r => r.network === "base" && r.asset)
+  i.accepts.some(r => r.network === "base-sepolia" && r.asset)
 );
 const url = \`\${API_URL}\${target.resource}\`;
 
@@ -187,7 +187,7 @@ resp = requests.get(f"{API_URL}/premium/data")
 assert resp.status_code == 402
 
 requirements = resp.json()["requirements"]
-# → { scheme: "exact", network: "base", payTo: "0x...", maxAmountRequired: "100000", ... }
+# → { scheme: "exact", network: "base-sepolia", payTo: "0x...", maxAmountRequired: "100000", ... }
 
 # 2. Sign EIP-3009 authorization (off-chain signature for USDC transfer)
 # This is the complex part — use x402-python SDK when available
@@ -234,10 +234,10 @@ if resp.status_code == 200:
       "accepts": [
         {
           "scheme": "exact",
-          "network": "base",
+          "network": "base-sepolia",
           "payTo": "0x9CeceD626E30b60AaFDe7DFa65b6B4BD4c674a64",
           "maxAmountRequired": "100000",
-          "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
         }
       ]
     }
@@ -251,7 +251,7 @@ if resp.status_code == 200:
 
 # Response:
 HTTP/1.1 402 Payment Required
-x-payment-requirements: {"scheme":"exact","network":"base",...}
+x-payment-requirements: {"scheme":"exact","network":"base-sepolia",...}
 
 {
   "error": "Payment required",
@@ -280,12 +280,12 @@ HTTP/1.1 200 OK
 {
   "data": "Premium market insights: AI agent payments grew 340% in 2026",
   "pricePaid": "0.10 USDC",
-  "txHash": "0xad6259b0f3de40b2229bb313ff03d382271b08f7ffd0492fd82429c6675da67a",
-  "network": "base",
+  "txHash": "<sepolia-transaction-hash>",
+  "network": "base-sepolia",
   "paidAt": "2026-10-19T09:32:39.220Z"
 }`}</Code>
                 <p className="mt-2 text-sm text-slate-500">
-                  Check the transaction: <a href="https://basescan.org/tx/0xad6259b0f3de40b2229bb313ff03d382271b08f7ffd0492fd82429c6675da67a" className="text-blue-600 hover:underline" target="_blank">basescan.org/tx/0xad62...a67a</a>
+                  Check a Base Sepolia transaction on <a href="https://sepolia.basescan.org" className="text-blue-600 hover:underline" target="_blank">Sepolia Basescan</a>.
                 </p>
               </div>
             </div>
@@ -358,22 +358,22 @@ HTTP/1.1 200 OK
           <section id="live">
             <h2 className="text-2xl font-bold">Live catalog</h2>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              See what's available right now on the production API:
+              The hosted x402 flow allows Base Sepolia only when X402_NETWORK=base-sepolia is configured; otherwise it returns 503. Base mainnet settlement is disabled:
             </p>
             <Code>{`curl ${API}/discover | jq`}</Code>
             <p className="mt-4 text-slate-600">
-              Explore the catalog and pay 0.05–0.25 USDC per API call. See the transaction on
-                <a href="https://basescan.org" className="text-blue-600 hover:underline" target="_blank">basescan.org</a>.
+              Use Base Sepolia testnet USDC for evaluation after the API is configured for that network. Base mainnet settlement is temporarily disabled until spend limits and an emergency stop are enforced. See testnet transactions on
+                <a href="https://sepolia.basescan.org" className="text-blue-600 hover:underline" target="_blank">Sepolia Basescan</a>.
             </p>
 
             <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Network</h4>
-                <p className="text-sm text-slate-600">Base (mainnet) / Base Sepolia (testnet)</p>
+                <p className="text-sm text-slate-600">Base Sepolia only (requires API configuration)</p>
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Currency</h4>
-                <p className="text-sm text-slate-600">USDC (0x8335...2913 on mainnet)</p>
+                <p className="text-sm text-slate-600">USDC test token: 0x036C...CF7e</p>
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Example price</h4>

@@ -98,6 +98,21 @@ describe("GET /discover", () => {
     );
   });
 
+  it("returns 503 instead of advertising resources on Base mainnet", async () => {
+    vi.stubEnv("X402_NETWORK", "base");
+
+    try {
+      const res = await getDiscover();
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(res.payload).code).toBe(
+        "X402_MAINNET_SETTLEMENT_DISABLED"
+      );
+      expect(mockQueryResult).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("omits resources owned by a suspended organization", async () => {
     mockQueryResult.mockResolvedValue([{ id: CATALOG_ORG_ID }]);
 

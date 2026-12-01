@@ -2,6 +2,10 @@ import { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { db, organizations } from "@netthouse/db";
 import { buildRequirements, type X402Config } from "../middleware/x402.js";
+import {
+  getLegacyX402DisabledResponse,
+  isLegacyX402SettlementEnabled,
+} from "../lib/x402-settlement-guard.js";
 
 // TODO: вынести в таблицу resources
 const CATALOG: { resource: string; config: X402Config; orgId: string }[] = [
@@ -28,7 +32,12 @@ const CATALOG: { resource: string; config: X402Config; orgId: string }[] = [
 ];
 
 export default async function discoverRoutes(fastify: FastifyInstance) {
-  fastify.get("/discover", async () => {
+  fastify.get("/discover", async (_request, reply) => {
+    const network = process.env.X402_NETWORK ?? "base-sepolia";
+    if (!isLegacyX402SettlementEnabled(network)) {
+      return reply.status(503).send(getLegacyX402DisabledResponse(network));
+    }
+
     // Загружаем список suspended организаций
     const suspendedOrgs = await db
       .select({ id: organizations.id })

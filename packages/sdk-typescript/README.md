@@ -6,6 +6,8 @@ TypeScript client for the [x402 payment protocol](https://www.x402.org). Handles
 
 No accounts. No API keys. No invoices. Just a wallet and a fetch.
 
+> **Network status:** Netthouse's legacy hosted x402 path allows Base Sepolia only when the API is configured with `X402_NETWORK=base-sepolia`. Base mainnet settlement is temporarily disabled until spend limits and an emergency stop are enforced. The SDK itself can still be used with compatible third-party x402 servers.
+
 ## Install
 
 ```bash
@@ -45,7 +47,7 @@ for (const item of catalog) {
   const price = Number(req.maxAmountRequired) / 1_000_000; // USDC has 6 decimals
   console.log(`${item.resource} — ${price} USDC on ${req.network}`);
 }
-// → /premium/data — 0.1 USDC on base
+// → /premium/data — 0.1 USDC on base-sepolia
 ```
 
 ## API
