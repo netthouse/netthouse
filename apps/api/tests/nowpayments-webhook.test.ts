@@ -337,8 +337,11 @@ function sortRecursivelyForSignature(value: unknown): unknown {
   );
 }
 
-function signatureFor(value: Record<string, unknown>): string {
-  return createHmac("sha512", IPN_SECRET)
+function signatureFor(
+  value: Record<string, unknown>,
+  secret = IPN_SECRET,
+): string {
+  return createHmac("sha512", secret)
     .update(JSON.stringify(sortRecursivelyForSignature(value)))
     .digest("hex");
 }
@@ -409,6 +412,7 @@ function setRenewalFixture() {
 }
 
 beforeEach(() => {
+  vi.stubEnv("NOWPAYMENTS_MODE", "production");
   vi.stubEnv("NOWPAYMENTS_IPN_SECRET", IPN_SECRET);
   mockRequireOwnClerkOrg.mockReset();
   state.organizations = [{ id: ORG_A, name: "Test organization" }];
@@ -858,6 +862,14 @@ describe("NOWPayments subscription payment lifecycle", () => {
       url: "https://nowpayments.example/mock-invoice",
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.nowpayments.io/v1/invoice",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          "x-api-key": "mock-only-nowpayments-api-key",
+        }),
+      }),
+    );
     expect(state.attempts).toHaveLength(2);
     expect(state.attempts[1]).toMatchObject({
       orgId: ORG_A,
@@ -887,6 +899,173 @@ describe("NOWPayments subscription payment lifecycle", () => {
       commissionPercent: 2,
       status: "active",
     });
+    await app.close();
+  });
+
+  it("uses only sandbox credentials, endpoints, callback, and redirects in sandbox mode", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_API_KEY", "mock-sandbox-api-key");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+    vi.stubEnv(
+      "NOWPAYMENTS_SANDBOX_IPN_URL",
+      "https://api-preview.onrender.com/webhooks/nowpayments",
+    );
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_WEB_URL", "https://web-preview.onrender.com");
+    vi.stubEnv("NOWPAYMENTS_API_KEY", "live-key-must-not-be-used");
+    vi.stubEnv("NOWPAYMENTS_IPN_SECRET", "live-secret-must-not-be-used");
+    vi.stubEnv(
+      "NOWPAYMENTS_IPN_URL",
+      "https://api.netthouse.com/webhooks/nowpayments",
+    );
+    vi.stubEnv("WEB_URL", "https://app.netthouse.com");
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: "sandbox-invoice-123",
+        invoice_url: "https://sandbox.nowpayments.example/invoice-123",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api-sandbox.nowpayments.io/v1/invoice");
+    expect((init.headers as Record<string, string>)["x-api-key"]).toBe(
+      "mock-sandbox-api-key",
+    );
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      ipn_callback_url:
+        "https://api-preview.onrender.com/webhooks/nowpayments",
+      success_url: "https://web-preview.onrender.com/billing?success=true",
+      cancel_url: "https://web-preview.onrender.com/billing?canceled=true",
+    });
+    expect(JSON.stringify(body)).not.toContain("netthouse.com");
+    await app.close();
+  });
+
+  it("fails closed when sandbox configuration is incomplete instead of using live credentials", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_URL", "https://api-preview.onrender.com/webhooks/nowpayments");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_WEB_URL", "https://web-preview.onrender.com");
+    vi.stubEnv("NOWPAYMENTS_API_KEY", "live-key-must-not-be-used");
+    vi.stubEnv("NOWPAYMENTS_IPN_SECRET", IPN_SECRET);
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro" },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.attempts).toHaveLength(1);
+    await app.close();
+  });
+
+  it("fails closed when mode is missing or invalid instead of defaulting to production", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "");
+    vi.stubEnv("NOWPAYMENTS_API_KEY", "live-key-must-not-be-used");
+    vi.stubEnv("NOWPAYMENTS_IPN_SECRET", IPN_SECRET);
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro" },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.attempts).toHaveLength(1);
+    await app.close();
+  });
+
+  it("rejects a production callback URL in sandbox mode", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_API_KEY", "mock-sandbox-api-key");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+    vi.stubEnv(
+      "NOWPAYMENTS_SANDBOX_IPN_URL",
+      "https://api.netthouse.com/webhooks/nowpayments",
+    );
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_WEB_URL", "https://web-preview.onrender.com");
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro" },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.attempts).toHaveLength(1);
+    await app.close();
+  });
+
+  it("rejects a production web redirect URL in sandbox mode", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_API_KEY", "mock-sandbox-api-key");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+    vi.stubEnv(
+      "NOWPAYMENTS_SANDBOX_IPN_URL",
+      "https://api-preview.onrender.com/webhooks/nowpayments",
+    );
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_WEB_URL", "https://app.netthouse.com");
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro" },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.attempts).toHaveLength(1);
+    await app.close();
+  });
+
+  it("verifies sandbox IPNs only with the sandbox IPN secret", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+    const body = makePayload();
+    const app = await createApp();
+
+    const liveSignedResponse = await sendWebhook(app, body, signatureFor(body));
+    expect(liveSignedResponse.statusCode).toBe(401);
+    expect(state.selectCount).toBe(0);
+
+    const sandboxSignedResponse = await sendWebhook(
+      app,
+      body,
+      signatureFor(body, "mock-sandbox-ipn-secret"),
+    );
+    expect(sandboxSignedResponse.statusCode).toBe(200);
+    expect(state.subscriptions[0]).toMatchObject({ tier: "pro", status: "active" });
     await app.close();
   });
 

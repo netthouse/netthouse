@@ -14,7 +14,11 @@ import {
   isPaidSubscriptionExpired,
 } from "../lib/subscription-entitlement.js";
 
-const NOWPAYMENTS_API = "https://api.nowpayments.io/v1";
+const NOWPAYMENTS_PRODUCTION_API = "https://api.nowpayments.io/v1";
+const NOWPAYMENTS_SANDBOX_API = "https://api-sandbox.nowpayments.io/v1";
+const NOWPAYMENTS_PRODUCTION_IPN_URL =
+  "https://api.netthouse.com/webhooks/nowpayments";
+const NOWPAYMENTS_PRODUCTION_WEB_URL = "https://app.netthouse.com";
 const NOWPAYMENTS_CURRENCY = "usdcbase";
 const PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -25,6 +29,13 @@ const TIERS = {
 } as const;
 
 type PaidTier = "pro" | "enterprise";
+type NowPaymentsMode = "production" | "sandbox";
+type NowPaymentsConfig = {
+  apiBaseUrl: string;
+  apiKey: string;
+  ipnCallbackUrl: string;
+  webBaseUrl: string;
+};
 const PAYMENT_STATUSES = [
   "waiting",
   "confirming",
@@ -45,21 +56,117 @@ const ORDER_ID_PATTERN = new RegExp(
   "i",
 );
 
-function requireNowPaymentsKey() {
-  const key = process.env.NOWPAYMENTS_API_KEY;
-  if (!key) {
-    throw Object.assign(new Error("NOWPAYMENTS_API_KEY is not configured"), {
-      statusCode: 500,
-    });
-  }
-  return key;
+function configurationError(message: string) {
+  return Object.assign(new Error(message), { statusCode: 503 });
 }
 
-function webhookUrl() {
-  return (
-    process.env.NOWPAYMENTS_IPN_URL ??
-    "https://api.netthouse.com/webhooks/nowpayments"
-  );
+function requiredEnvironmentValue(name: string) {
+  const value = process.env[name]?.trim();
+  if (!value) {
+    throw configurationError(
+      `${name} is required for the selected NOWPayments mode`,
+    );
+  }
+  return value;
+}
+
+function sandboxUrl(name: string, value: string, expectedPath: string | null) {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw configurationError(`${name} must be a valid HTTPS URL`);
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  const productionHosts = new Set([
+    "api.netthouse.com",
+    "app.netthouse.com",
+    "netthouse.com",
+    "www.netthouse.com",
+  ]);
+  const validPath =
+    expectedPath === null
+      ? parsed.pathname === "/"
+      : parsed.pathname === expectedPath;
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    productionHosts.has(hostname) ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "127.0.0.1" ||
+    hostname === "[::1]" ||
+    !validPath
+  ) {
+    throw configurationError(
+      `${name} must use HTTPS, a non-production host, and the expected path`,
+    );
+  }
+
+  return expectedPath === null ? parsed.origin : parsed.toString();
+}
+
+function getNowPaymentsMode(): NowPaymentsMode | null {
+  const mode = process.env.NOWPAYMENTS_MODE?.trim().toLowerCase();
+  return mode === "sandbox" || mode === "production" ? mode : null;
+}
+
+function getNowPaymentsConfig(): NowPaymentsConfig {
+  const mode = getNowPaymentsMode();
+  if (!mode) {
+    throw configurationError(
+      "NOWPAYMENTS_MODE must be explicitly set to sandbox or production",
+    );
+  }
+
+  if (mode === "sandbox") {
+    requiredEnvironmentValue("NOWPAYMENTS_SANDBOX_IPN_SECRET");
+    const ipnCallbackUrl = sandboxUrl(
+      "NOWPAYMENTS_SANDBOX_IPN_URL",
+      requiredEnvironmentValue("NOWPAYMENTS_SANDBOX_IPN_URL"),
+      "/webhooks/nowpayments",
+    );
+    const webBaseUrl = sandboxUrl(
+      "NOWPAYMENTS_SANDBOX_WEB_URL",
+      requiredEnvironmentValue("NOWPAYMENTS_SANDBOX_WEB_URL"),
+      null,
+    );
+    return {
+      apiBaseUrl: NOWPAYMENTS_SANDBOX_API,
+      apiKey: requiredEnvironmentValue("NOWPAYMENTS_SANDBOX_API_KEY"),
+      ipnCallbackUrl,
+      webBaseUrl,
+    };
+  }
+
+  requiredEnvironmentValue("NOWPAYMENTS_IPN_SECRET");
+  return {
+    apiBaseUrl: NOWPAYMENTS_PRODUCTION_API,
+    apiKey: requiredEnvironmentValue("NOWPAYMENTS_API_KEY"),
+    ipnCallbackUrl:
+      process.env.NOWPAYMENTS_IPN_URL?.trim() ||
+      NOWPAYMENTS_PRODUCTION_IPN_URL,
+    webBaseUrl:
+      (process.env.WEB_URL?.trim() || NOWPAYMENTS_PRODUCTION_WEB_URL).replace(
+        /\/+$/,
+        "",
+      ),
+  };
+}
+
+function getIpnSecretForSelectedMode() {
+  const mode = getNowPaymentsMode();
+  if (mode === "sandbox") {
+    return process.env.NOWPAYMENTS_SANDBOX_IPN_SECRET?.trim() || null;
+  }
+  if (mode === "production") {
+    return process.env.NOWPAYMENTS_IPN_SECRET?.trim() || null;
+  }
+  return null;
 }
 
 function sortKeysRecursively(value: unknown): unknown {
@@ -82,7 +189,7 @@ function verifySignature(
   payload: Record<string, unknown>,
   signature: string | undefined,
 ) {
-  const secret = process.env.NOWPAYMENTS_IPN_SECRET;
+  const secret = getIpnSecretForSelectedMode();
   if (!secret || !signature || !/^[0-9a-f]{128}$/i.test(signature))
     return false;
 
@@ -215,7 +322,15 @@ export default async function billingRoutes(fastify: FastifyInstance) {
     if (!org)
       return reply.status(404).send({ error: "Organization not found" });
 
-    const apiKey = requireNowPaymentsKey();
+    let config: NowPaymentsConfig;
+    try {
+      config = getNowPaymentsConfig();
+    } catch (error) {
+      request.log.error({ error }, "NOWPayments configuration is unavailable");
+      return reply.status(503).send({
+        error: "Crypto checkout is not configured for the selected environment",
+      });
+    }
     const plan = TIERS[tier as PaidTier];
     const attemptId = crypto.randomUUID();
     const orderId = `netthouse:${orgId}:${tier}:${crypto.randomUUID()}`;
@@ -240,11 +355,11 @@ export default async function billingRoutes(fastify: FastifyInstance) {
 
     let response: Response;
     try {
-      response = await fetch(`${NOWPAYMENTS_API}/invoice`, {
+      response = await fetch(`${config.apiBaseUrl}/invoice`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-api-key": apiKey,
+          "x-api-key": config.apiKey,
         },
         body: JSON.stringify({
           price_amount: plan.price,
@@ -252,9 +367,9 @@ export default async function billingRoutes(fastify: FastifyInstance) {
           pay_currency: NOWPAYMENTS_CURRENCY,
           order_id: orderId,
           order_description: `Netthouse ${plan.name} monthly plan for ${org.name}`,
-          ipn_callback_url: webhookUrl(),
-          success_url: `${process.env.WEB_URL ?? "https://app.netthouse.com"}/billing?success=true`,
-          cancel_url: `${process.env.WEB_URL ?? "https://app.netthouse.com"}/billing?canceled=true`,
+          ipn_callback_url: config.ipnCallbackUrl,
+          success_url: `${config.webBaseUrl}/billing?success=true`,
+          cancel_url: `${config.webBaseUrl}/billing?canceled=true`,
         }),
       });
     } catch (error) {
