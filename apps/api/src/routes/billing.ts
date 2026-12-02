@@ -19,7 +19,11 @@ const NOWPAYMENTS_SANDBOX_API = "https://api-sandbox.nowpayments.io/v1";
 const NOWPAYMENTS_PRODUCTION_IPN_URL =
   "https://api.netthouse.com/webhooks/nowpayments";
 const NOWPAYMENTS_PRODUCTION_WEB_URL = "https://app.netthouse.com";
-const NOWPAYMENTS_CURRENCY = "usdcbase";
+const NOWPAYMENTS_PRODUCTION_CURRENCY = "usdcbase";
+const SUPPORTED_NOWPAYMENTS_SANDBOX_CURRENCIES = new Set([
+  "usdc",
+  "usdcmatic",
+]);
 const PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
 
 const TIERS = {
@@ -35,6 +39,7 @@ type NowPaymentsConfig = {
   apiKey: string;
   ipnCallbackUrl: string;
   webBaseUrl: string;
+  payCurrency: string;
 };
 const PAYMENT_STATUSES = [
   "waiting",
@@ -68,6 +73,18 @@ function requiredEnvironmentValue(name: string) {
     );
   }
   return value;
+}
+
+function getSandboxPayCurrency() {
+  const currency = requiredEnvironmentValue(
+    "NOWPAYMENTS_SANDBOX_PAY_CURRENCY",
+  ).toLowerCase();
+  if (!SUPPORTED_NOWPAYMENTS_SANDBOX_CURRENCIES.has(currency)) {
+    throw configurationError(
+      "NOWPAYMENTS_SANDBOX_PAY_CURRENCY must be usdc or usdcmatic",
+    );
+  }
+  return currency;
 }
 
 function sandboxUrl(name: string, value: string, expectedPath: string | null) {
@@ -140,6 +157,7 @@ function getNowPaymentsConfig(): NowPaymentsConfig {
       apiKey: requiredEnvironmentValue("NOWPAYMENTS_SANDBOX_API_KEY"),
       ipnCallbackUrl,
       webBaseUrl,
+      payCurrency: getSandboxPayCurrency(),
     };
   }
 
@@ -155,6 +173,7 @@ function getNowPaymentsConfig(): NowPaymentsConfig {
         /\/+$/,
         "",
       ),
+    payCurrency: NOWPAYMENTS_PRODUCTION_CURRENCY,
   };
 }
 
@@ -183,6 +202,30 @@ function sortKeysRecursively(value: unknown): unknown {
 
 function sortedJson(value: Record<string, unknown>) {
   return JSON.stringify(sortKeysRecursively(value));
+}
+
+function safeProviderErrorField(value: unknown) {
+  if (typeof value !== "string" && typeof value !== "number") return undefined;
+  const sanitized = String(value)
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(
+      /(api[-_ ]?key|ipn[-_ ]?secret|secret|token)\s*[:=]\s*[^\s,;]+/gi,
+      "$1=[redacted]",
+    )
+    .trim()
+    .slice(0, 240);
+  return sanitized || undefined;
+}
+
+function getProviderErrorFields(data: Record<string, unknown>) {
+  return {
+    providerErrorCode: safeProviderErrorField(
+      data.code ?? data.error_code ?? data.statusCode,
+    ),
+    providerErrorMessage: safeProviderErrorField(
+      data.message ?? data.error_description ?? data.error,
+    ),
+  };
 }
 
 function verifySignature(
@@ -346,7 +389,7 @@ export default async function billingRoutes(fastify: FastifyInstance) {
       providerInvoiceId: null,
       providerPaymentId: null,
       currency: "USD",
-      payCurrency: NOWPAYMENTS_CURRENCY,
+      payCurrency: config.payCurrency,
       amount: String(plan.price),
       status: "pending",
       createdAt: now,
@@ -364,7 +407,7 @@ export default async function billingRoutes(fastify: FastifyInstance) {
         body: JSON.stringify({
           price_amount: plan.price,
           price_currency: "usd",
-          pay_currency: NOWPAYMENTS_CURRENCY,
+          pay_currency: config.payCurrency,
           order_id: orderId,
           order_description: `Netthouse ${plan.name} monthly plan for ${org.name}`,
           ipn_callback_url: config.ipnCallbackUrl,
@@ -411,7 +454,11 @@ export default async function billingRoutes(fastify: FastifyInstance) {
       String(data.id).length > 255
     ) {
       request.log.error(
-        { status: response.status, orderId },
+        {
+          status: response.status,
+          orderId,
+          ...getProviderErrorFields(data),
+        },
         "NOWPayments invoice creation failed",
       );
       await db
@@ -510,7 +557,6 @@ export default async function billingRoutes(fastify: FastifyInstance) {
         priceCurrency !== attempt.currency?.toLowerCase() ||
         !payCurrency ||
         payCurrency !== attempt.payCurrency?.toLowerCase() ||
-        payCurrency !== NOWPAYMENTS_CURRENCY ||
         receivedAmount === null ||
         expectedAmount === null ||
         receivedAmount !== expectedAmount
