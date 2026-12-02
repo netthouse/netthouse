@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { and, eq } from "drizzle-orm";
+import { backfillApiKeyRows } from "../lib/api-key-backfill.js";
 
 async function main() {
   if (!process.env.DATABASE_URL) {
@@ -19,50 +20,41 @@ async function main() {
     const rows = await db
       .select({ id: apiKeys.id, key: apiKeys.key })
       .from(apiKeys);
-    const legacyRows = rows.filter((row) => !isStoredApiKeyHash(row.key));
+    const result = await backfillApiKeyRows({
+      rows,
+      apply,
+      hashApiKeyString,
+      isStoredApiKeyHash,
+      updateLegacyKey: async (row, digest) => {
+        const [updated] = await db
+          .update(apiKeys)
+          .set({ key: digest })
+          .where(and(eq(apiKeys.id, row.id), eq(apiKeys.key, row.key)))
+          .returning({ id: apiKeys.id });
+        return Boolean(updated);
+      },
+      getCurrentKey: async (id) => {
+        const [current] = await db
+          .select({ key: apiKeys.key })
+          .from(apiKeys)
+          .where(eq(apiKeys.id, id));
+        return current?.key ?? null;
+      },
+    });
 
     console.log(
-      `API key rows: ${rows.length}; already hashed: ${rows.length - legacyRows.length}; legacy plaintext: ${legacyRows.length}; mode: ${apply ? "apply" : "dry-run"}`,
+      `API key rows: ${result.totalRows}; already hashed: ${result.alreadyHashedRows}; legacy plaintext: ${result.legacyRows}; mode: ${apply ? "apply" : "dry-run"}`,
     );
 
-    if (!apply || legacyRows.length === 0) {
-      if (!apply && legacyRows.length > 0) {
+    if (!apply || result.legacyRows === 0) {
+      if (!apply && result.legacyRows > 0) {
         console.log("Dry run only. Re-run with --apply to migrate these rows.");
       }
       return;
     }
 
-    let migrated = 0;
-    let alreadyMigratedConcurrently = 0;
-
-    for (const row of legacyRows) {
-      const digest = hashApiKeyString(row.key);
-      const [updated] = await db
-        .update(apiKeys)
-        .set({ key: digest })
-        .where(and(eq(apiKeys.id, row.id), eq(apiKeys.key, row.key)))
-        .returning({ id: apiKeys.id });
-
-      if (updated) {
-        migrated += 1;
-        continue;
-      }
-
-      const [current] = await db
-        .select({ key: apiKeys.key })
-        .from(apiKeys)
-        .where(eq(apiKeys.id, row.id));
-
-      if (current?.key === digest) {
-        alreadyMigratedConcurrently += 1;
-        continue;
-      }
-
-      throw new Error("A key row changed unexpectedly; rerun the dry-run and inspect row counts");
-    }
-
     console.log(
-      `Backfill complete. Migrated: ${migrated}; concurrently migrated: ${alreadyMigratedConcurrently}. No token values were printed.`,
+      `Backfill complete. Migrated: ${result.migrated}; concurrently migrated: ${result.alreadyMigratedConcurrently}. No token values were printed.`,
     );
   } finally {
     await client.end();
