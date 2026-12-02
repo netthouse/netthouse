@@ -36,6 +36,22 @@ export default function ApiKeyManager({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const normalizedSearchQuery = searchQuery.trim().toLocaleLowerCase(locale);
+  const filteredKeys = normalizedSearchQuery
+    ? keys.filter((key) => {
+        const searchableValues = [
+          key.name,
+          key.keyPreview,
+          ...key.scopes,
+          key.isActive ? t.pages.apiKeys.active : t.pages.apiKeys.revoked,
+        ];
+        return searchableValues.some((value) =>
+          value.toLocaleLowerCase(locale).includes(normalizedSearchQuery)
+        );
+      })
+    : keys;
 
   const toggleScope = (s: string) => {
     setSelectedScopes((prev) =>
@@ -216,12 +232,33 @@ export default function ApiKeyManager({
         )}
       </div>
 
+      {keys.length > 0 && (
+        <div className="max-w-xl">
+          <label htmlFor="api-key-search" className="mb-1 block text-xs font-medium text-slate-500">
+            {t.pages.apiKeys.search}
+          </label>
+          <input
+            id="api-key-search"
+            type="search"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            autoComplete="off"
+            placeholder={t.pages.apiKeys.searchPlaceholder}
+            className="min-h-11 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-500 focus:outline-none focus:ring-2 focus:ring-slate-200"
+          />
+        </div>
+      )}
+
       <div className="space-y-3 md:hidden">
         {keys.length === 0 ? (
           <div className="rounded-lg bg-white p-6 text-center text-sm text-slate-500 shadow">
             {t.pages.apiKeys.noKeys}
           </div>
-        ) : keys.map((key) => (
+        ) : filteredKeys.length === 0 ? (
+          <div className="rounded-lg bg-white p-6 text-center text-sm text-slate-500 shadow">
+            {t.pages.apiKeys.noSearchResults}
+          </div>
+        ) : filteredKeys.map((key) => (
           <article key={key.id} className="min-w-0 rounded-lg bg-white p-4 shadow">
             <div className="flex items-start justify-between gap-3">
               <h3 className="min-w-0 break-words font-semibold text-slate-900">{key.name}</h3>
@@ -276,8 +313,14 @@ export default function ApiKeyManager({
                   {t.pages.apiKeys.noKeys}
                 </td>
               </tr>
+            ) : filteredKeys.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-6 py-8 text-center text-slate-500">
+                  {t.pages.apiKeys.noSearchResults}
+                </td>
+              </tr>
             ) : (
-              keys.map((k) => (
+              filteredKeys.map((k) => (
                 <tr key={k.id} className="hover:bg-slate-50">
                   <td className="px-6 py-4 text-sm font-medium text-slate-900">
                     {k.name}
