@@ -16,8 +16,13 @@ export async function POST(req: Request) {
   const formData = await req.formData();
   const orgId = formData.get("orgId");
   const tier = formData.get("tier");
+  const payCurrency = formData.get("payCurrency");
 
-  if (typeof orgId !== "string" || typeof tier !== "string") {
+  if (
+    typeof orgId !== "string" ||
+    typeof tier !== "string" ||
+    (payCurrency !== null && typeof payCurrency !== "string")
+  ) {
     return NextResponse.json(
       { error: "Invalid checkout data" },
       { status: 400 }
@@ -33,7 +38,11 @@ export async function POST(req: Request) {
 },
 
 
-    body: JSON.stringify({ orgId, tier }),
+    body: JSON.stringify({
+      orgId,
+      tier,
+      ...(typeof payCurrency === "string" ? { payCurrency } : {}),
+    }),
   });
 
   const data = await res.json();

@@ -6,11 +6,24 @@ import { getCurrentOrg } from "@/lib/org";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
+const PAYMENT_CURRENCY_LABELS: Record<string, string> = {
+  usdcbase: "USDC — Base",
+  usdc: "USDC — Ethereum",
+  usdcmatic: "USDC — Polygon",
+  usdcalgo: "USDC — Algorand",
+  usdcbsc: "USDC — BNB Smart Chain",
+  usdcarb: "USDC — Arbitrum One",
+  usdcop: "USDC — Optimism",
+  usdcsol: "USDC — Solana",
+  usdcarc20: "USDC — Avalanche C-Chain",
+};
+
 type BillingData = {
   tier: string;
   commissionPercent: number;
   status: string;
   currentPeriodEnd?: string | null;
+  availablePayCurrencies?: string[];
 };
 
 export default async function BillingPage() {
@@ -43,7 +56,12 @@ export default async function BillingPage() {
 
   const billing: BillingData = res.ok
     ? await res.json()
-    : { tier: "free", commissionPercent: 10, status: "active" };
+    : {
+        tier: "free",
+        commissionPercent: 10,
+        status: "active",
+        availablePayCurrencies: [],
+      };
 
   const L = t.pages.billing;
 
@@ -82,6 +100,54 @@ export default async function BillingPage() {
   ];
 
   const planNames: Record<string, string> = { free: L.free, pro: L.pro, enterprise: L.enterprise };
+
+  // Fail closed until the API advertises its mode-specific payment choices.
+  const availablePayCurrencies = Array.isArray(billing.availablePayCurrencies)
+    ? billing.availablePayCurrencies
+        .filter((currency) => typeof currency === "string")
+        .map((currency) => currency.trim().toLowerCase())
+        .filter((currency) =>
+          Object.prototype.hasOwnProperty.call(
+            PAYMENT_CURRENCY_LABELS,
+            currency,
+          ),
+        )
+    : [];
+
+  const paymentNetworkSelector = (id: string) => (
+    <div className="mb-4">
+      <label
+        htmlFor={id}
+        className="mb-1 block text-sm font-medium text-slate-700"
+      >
+        {L.paymentNetwork}
+      </label>
+      <select
+        id={id}
+        name="payCurrency"
+        required
+        defaultValue=""
+        className="min-h-11 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+      >
+        <option value="" disabled>
+          {L.choosePaymentNetwork}
+        </option>
+        {availablePayCurrencies.map((currency) => (
+          <option key={currency} value={currency}>
+            {PAYMENT_CURRENCY_LABELS[currency]}
+          </option>
+        ))}
+      </select>
+      <p className="mt-2 text-xs leading-5 text-amber-800" role="note">
+        {L.paymentNetworkWarning}
+      </p>
+      {availablePayCurrencies.length === 0 && (
+        <p className="mt-2 text-xs text-red-700" role="alert">
+          {L.noPaymentNetworks}
+        </p>
+      )}
+    </div>
+  );
 
   return (
     <div className="mx-auto w-full max-w-6xl p-4 sm:p-6 lg:p-8">
@@ -138,9 +204,11 @@ export default async function BillingPage() {
               <form action={`/api/billing/checkout`} method="POST">
                 <input type="hidden" name="orgId" value={orgId} />
                 <input type="hidden" name="tier" value={plan.id} />
+                {paymentNetworkSelector(`payCurrency-renew-${plan.id}`)}
                 <button
                   type="submit"
-                  className="min-h-11 w-full rounded-md bg-blue-600 px-4 py-2 text-white hover:bg-blue-700"
+                  disabled={availablePayCurrencies.length === 0}
+                  className="min-h-11 w-full rounded-md bg-blue-600 px-4 py-2 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {L.renew}
                 </button>
@@ -163,9 +231,11 @@ export default async function BillingPage() {
               <form action={`/api/billing/checkout`} method="POST">
                 <input type="hidden" name="orgId" value={orgId} />
                 <input type="hidden" name="tier" value={plan.id} />
+                {paymentNetworkSelector(`payCurrency-upgrade-${plan.id}`)}
                 <button
                   type="submit"
-                  className="min-h-11 w-full rounded-md bg-blue-600 px-4 py-2 text-white hover:bg-blue-700"
+                  disabled={availablePayCurrencies.length === 0}
+                  className="min-h-11 w-full rounded-md bg-blue-600 px-4 py-2 text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {L.upgrade}
                 </button>

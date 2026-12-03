@@ -6,9 +6,15 @@
 
 `NOWPAYMENTS_MODE` должен иметь ровно одно из значений: `sandbox` или `production`. Если переменная пустая или содержит другое значение, checkout вернёт HTTP 503: приложение не создаст попытку платежа и не обратится к NOWPayments. Это намеренный отказ без небезопасного значения по умолчанию.
 
-При `NOWPAYMENTS_MODE=sandbox` API использует фиксированный адрес `https://api-sandbox.nowpayments.io/v1`, читает только sandbox credentials и требует отдельные callback/redirect URL. Переменная `NOWPAYMENTS_SANDBOX_PAY_CURRENCY` обязательна и принимает только `usdc` (USDC Ethereum) или `usdcmatic` (USDC Polygon); значение `usdcbase` для Sandbox запрещено. Для текущей проверки используй `usdc`. Production продолжает использовать фиксированную валюту `usdcbase`. Приложение не подставит live-ключи, `NOWPAYMENTS_IPN_URL`, `WEB_URL`, Production API или Production currency при неполных sandbox-настройках. Sandbox callback и web URL должны использовать HTTPS и не могут указывать на текущие Production-хосты Netthouse.
+При `NOWPAYMENTS_MODE=sandbox` API использует фиксированный адрес `https://api-sandbox.nowpayments.io/v1`, читает только sandbox credentials и требует отдельные callback/redirect URL. Переменная `NOWPAYMENTS_SANDBOX_PAY_CURRENCY` обязательна и принимает только `usdc` (USDC Ethereum) или `usdcmatic` (USDC Polygon); значение `usdcbase` для Sandbox запрещено. Для текущей проверки используй `usdc`. В Production доступны только коды из отдельного allowlist; Sandbox не может переопределить свою валюту значением из формы. Приложение не подставит live-ключи, `NOWPAYMENTS_IPN_URL`, `WEB_URL`, Production API или Production currency при неполных sandbox-настройках. Sandbox callback и web URL должны использовать HTTPS и не могут указывать на текущие Production-хосты Netthouse.
 
-При `NOWPAYMENTS_MODE=production` используются прежние live-переменные и Production API. Поскольку выбор режима теперь обязателен, перед будущим Production-деплоем потребуется явно указать `NOWPAYMENTS_MODE=production`. В рамках этой задачи не меняй Live-переменные Render и не запускай этот патч в Production.
+При `NOWPAYMENTS_MODE=production` используются live-переменные и Production API. Режим остаётся обязательным и не выбирается значением из checkout-формы. В рамках этой задачи не меняй Live-переменные Render и не запускай этот патч в Production.
+
+## Выбор сети USDC в Production checkout
+
+Форма предлагает только текущие account-enabled варианты из NOWPayments `merchant/coins`: Base (`usdcbase`), Ethereum (`usdc`), Polygon (`usdcmatic`), Algorand (`usdcalgo`), BNB Smart Chain (`usdcbsc`), Arbitrum One (`usdcarb`), Optimism (`usdcop`), Solana (`usdcsol`) и Avalanche C-Chain (`usdcarc20`). Bridged-варианты `maticusdce` и `opusdce` не разрешены.
+
+API рекламирует режимный список через `GET /billing/:orgId`, сверяет `payCurrency` по allowlist до создания попытки, затем сохраняет тот же нормализованный код в payment attempt и передаёт его в `pay_currency` при создании invoice. Webhook сверяет валюту подписанного IPN с кодом конкретной попытки; другая сеть не может подтвердить платёж. Форма требует явного выбора и предупреждает отправлять USDC только по выбранной сети. Если API не предоставляет список сетей, checkout блокируется. Для старых клиентов, которые не передают поле `payCurrency`, Production API временно сохраняет прежнее поведение с Base; новые формы всегда передают выбранную сеть.
 
 ## Настройка только для Preview
 
@@ -37,4 +43,4 @@ Netthouse создаёт invoice через `POST /invoice`. NOWPayments пуб�
 
 ## Проверки
 
-Запусти API-тесты жизненного цикла и typecheck, затем просмотри patch и выполни `git diff --check`. Тесты покрывают пустой/неверный режим, отсутствие sandbox credentials, отказ от Production callback/web URL в sandbox, выбор только sandbox-ключей и URL, а также проверку подписи IPN отдельным sandbox secret. Commit, push, миграция базы и deploy в этот патч не входят.
+Запусти API-тесты жизненного цикла и typecheck, затем просмотри patch и выполни `git diff --check`. Тесты покрывают пустой/неверный режим, отсутствие sandbox credentials, отказ от Production callback/web URL в sandbox, выбор только sandbox-ключей и URL, проверку подписи IPN отдельным sandbox secret, все разрешённые Production USDC-коды, отказ от bridged/неизвестных валют и привязку успешного webhook к сети конкретной попытки. Commit, push, миграция базы и deploy в этот патч не входят.

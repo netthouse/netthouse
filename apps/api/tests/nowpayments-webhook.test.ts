@@ -997,6 +997,167 @@ describe("NOWPayments subscription payment lifecycle", () => {
       tier: "enterprise",
       commissionPercent: 2,
       status: "active",
+      availablePayCurrencies: [
+        "usdcbase",
+        "usdc",
+        "usdcmatic",
+        "usdcalgo",
+        "usdcbsc",
+        "usdcarb",
+        "usdcop",
+        "usdcsol",
+        "usdcarc20",
+      ],
+    });
+    await app.close();
+  });
+
+  it("advertises no checkout currencies when NOWPayments mode is unset", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "");
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "GET",
+      url: `/billing/${ORG_A}`,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ availablePayCurrencies: [] });
+    await app.close();
+  });
+
+  it.each([
+    ["Base", "USDCBASE", "usdcbase"],
+    ["Ethereum", "USDC", "usdc"],
+    ["Polygon", "USDCMATIC", "usdcmatic"],
+    ["Algorand", "USDCALGO", "usdcalgo"],
+    ["BNB Smart Chain", "USDCBSC", "usdcbsc"],
+    ["Arbitrum One", "USDCARB", "usdcarb"],
+    ["Optimism", "USDCOP", "usdcop"],
+    ["Solana", "USDCSOL", "usdcsol"],
+    ["Avalanche C-Chain", "USDCARC20", "usdcarc20"],
+  ])(
+    "creates a Production invoice for the selected USDC network (%s)",
+    async (_network, submittedCurrency, normalizedCurrency) => {
+      vi.stubEnv("NOWPAYMENTS_API_KEY", "mock-only-nowpayments-api-key");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            id: "mock-network-invoice",
+            invoice_url: "https://nowpayments.example/mock-invoice",
+          }),
+        }),
+      );
+      const app = await createApp();
+
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        payload: {
+          orgId: ORG_A,
+          tier: "pro",
+          payCurrency: submittedCurrency,
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(state.attempts[1]).toMatchObject({
+        payCurrency: normalizedCurrency,
+        status: "pending",
+      });
+      const [, request] = vi.mocked(fetch).mock.calls[0] as [
+        string,
+        RequestInit,
+      ];
+      expect(JSON.parse(String(request.body))).toMatchObject({
+        pay_currency: normalizedCurrency,
+      });
+      await app.close();
+    },
+  );
+
+  it.each([
+    ["bridged Polygon USDC", "maticusdce"],
+    ["bridged Optimism USDC", "opusdce"],
+    ["arbitrary currency", "eth"],
+    ["empty currency", ""],
+    ["non-string currency", 7],
+  ])("rejects %s before creating an invoice", async (_label, payCurrency) => {
+    vi.stubEnv("NOWPAYMENTS_API_KEY", "mock-only-nowpayments-api-key");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro", payCurrency },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toEqual({
+      error: "Selected USDC network is not available",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.attempts).toHaveLength(1);
+    await app.close();
+  });
+
+  it("binds the selected network through the attempt and matching webhook", async () => {
+    vi.stubEnv("NOWPAYMENTS_API_KEY", "mock-only-nowpayments-api-key");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          id: "selected-solana-invoice",
+          invoice_url: "https://nowpayments.example/solana-invoice",
+        }),
+      }),
+    );
+    const app = await createApp();
+
+    const checkoutResponse = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro", payCurrency: "usdcsol" },
+    });
+
+    expect(checkoutResponse.statusCode).toBe(200);
+    const attempt = state.attempts[1]!;
+    const mismatchedWebhookResponse = await sendWebhook(
+      app,
+      makePayload({
+        payment_id: "wrong-network-payment",
+        order_id: attempt.providerOrderId,
+        invoice_id: "selected-solana-invoice",
+        pay_currency: "usdcbase",
+      }),
+    );
+
+    expect(mismatchedWebhookResponse.statusCode).toBe(400);
+    expect(attempt.status).toBe("pending");
+    expect(state.subscriptions[0]!.tier).toBe("free");
+
+    const webhookResponse = await sendWebhook(
+      app,
+      makePayload({
+        payment_id: "selected-network-payment",
+        order_id: attempt.providerOrderId,
+        invoice_id: "selected-solana-invoice",
+        pay_currency: "usdcsol",
+      }),
+    );
+
+    expect(webhookResponse.statusCode).toBe(200);
+    expect(attempt.payCurrency).toBe("usdcsol");
+    expect(state.subscriptions[0]).toMatchObject({
+      tier: "pro",
+      providerPaymentId: "selected-network-payment",
     });
     await app.close();
   });
@@ -1033,7 +1194,7 @@ describe("NOWPayments subscription payment lifecycle", () => {
     const response = await app.inject({
       method: "POST",
       url: "/billing/checkout",
-      payload: { orgId: ORG_A, tier: "pro" },
+      payload: { orgId: ORG_A, tier: "pro", payCurrency: "usdc" },
     });
 
     expect(response.statusCode).toBe(200);
@@ -1056,8 +1217,48 @@ describe("NOWPayments subscription payment lifecycle", () => {
       status: "pending",
     });
     expect(JSON.stringify(body)).not.toContain("netthouse.com");
+
+    const billingResponse = await app.inject({
+      method: "GET",
+      url: `/billing/${ORG_A}`,
+    });
+    expect(billingResponse.json()).toMatchObject({
+      availablePayCurrencies: ["usdc"],
+    });
     await app.close();
   });
+
+  it.each(["usdcmatic", "usdcbase"])(
+    "does not allow sandbox checkout to override its configured network with %s",
+    async (payCurrency) => {
+      vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_API_KEY", "mock-sandbox-api-key");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_PAY_CURRENCY", "usdc");
+      vi.stubEnv(
+        "NOWPAYMENTS_SANDBOX_IPN_URL",
+        "https://api-preview.onrender.com/webhooks/nowpayments",
+      );
+      vi.stubEnv(
+        "NOWPAYMENTS_SANDBOX_WEB_URL",
+        "https://web-preview.onrender.com",
+      );
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        payload: { orgId: ORG_A, tier: "pro", payCurrency },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(state.attempts).toHaveLength(1);
+      await app.close();
+    },
+  );
 
   it.each(["", "usdcbase", "eth"])(
     "fails closed for an absent or unsupported sandbox currency (%s)",
