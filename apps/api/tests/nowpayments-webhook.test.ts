@@ -1180,31 +1180,37 @@ describe("NOWPayments subscription payment lifecycle", () => {
     await app.close();
   });
 
-  it("rejects a production callback URL in sandbox mode", async () => {
-    vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
-    vi.stubEnv("NOWPAYMENTS_SANDBOX_API_KEY", "mock-sandbox-api-key");
-    vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
-    vi.stubEnv(
-      "NOWPAYMENTS_SANDBOX_IPN_URL",
-      "https://api.netthouse.com/webhooks/nowpayments",
-    );
-    vi.stubEnv("NOWPAYMENTS_SANDBOX_WEB_URL", "https://web-preview.onrender.com");
+  it.each([
+    "https://api.netthouse.com/webhooks/nowpayments",
+    "https://api.netthouse.com./webhooks/nowpayments",
+  ])(
+    "rejects a production callback URL in sandbox mode (%s)",
+    async (sandboxIpnUrl) => {
+      vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_API_KEY", "mock-sandbox-api-key");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_URL", sandboxIpnUrl);
+      vi.stubEnv(
+        "NOWPAYMENTS_SANDBOX_WEB_URL",
+        "https://web-preview.onrender.com",
+      );
 
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    const app = await createApp();
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
 
-    const response = await app.inject({
-      method: "POST",
-      url: "/billing/checkout",
-      payload: { orgId: ORG_A, tier: "pro" },
-    });
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        payload: { orgId: ORG_A, tier: "pro" },
+      });
 
-    expect(response.statusCode).toBe(503);
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(state.attempts).toHaveLength(1);
-    await app.close();
-  });
+      expect(response.statusCode).toBe(503);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(state.attempts).toHaveLength(1);
+      await app.close();
+    },
+  );
 
   it("rejects a production web redirect URL in sandbox mode", async () => {
     vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");

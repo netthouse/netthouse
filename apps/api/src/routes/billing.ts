@@ -95,7 +95,7 @@ function sandboxUrl(name: string, value: string, expectedPath: string | null) {
     throw configurationError(`${name} must be a valid HTTPS URL`);
   }
 
-  const hostname = parsed.hostname.toLowerCase();
+  const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
   const productionHosts = new Set([
     "api.netthouse.com",
     "app.netthouse.com",
