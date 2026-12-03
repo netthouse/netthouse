@@ -276,15 +276,53 @@ function parseDecimalMicros(value: unknown): bigint | null {
   );
 }
 
-function hasPositiveProviderAmount(value: unknown): boolean {
+type ExactDecimal = { coefficient: bigint; scale: number };
+
+function parseExactDecimal(value: unknown): ExactDecimal | null {
   const raw =
     typeof value === "number" && Number.isFinite(value)
       ? String(value)
       : typeof value === "string"
         ? value.trim()
-        : "";
-  const match = /^(\d+)(?:\.(\d+))?(?:e[+-]?\d+)?$/i.exec(raw);
-  return Boolean(match && /[1-9]/.test(`${match[1]}${match[2] ?? ""}`));
+        : null;
+  if (!raw || raw.length > 128) return null;
+
+  const match = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(raw);
+  if (!match) return null;
+
+  const fraction = match[2] ?? "";
+  const exponent = Number(match[3] ?? "0");
+  if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 30) return null;
+
+  const digits = `${match[1]}${fraction}`;
+  let coefficient: bigint;
+  try {
+    coefficient = BigInt(digits);
+  } catch {
+    return null;
+  }
+
+  let scale = fraction.length - exponent;
+  if (scale < 0) {
+    if (digits.length - scale > 128) return null;
+    coefficient *= 10n ** BigInt(-scale);
+    scale = 0;
+  }
+  if (scale > 30) return null;
+
+  while (scale > 0 && coefficient % 10n === 0n) {
+    coefficient /= 10n;
+    scale -= 1;
+  }
+  return { coefficient, scale };
+}
+
+function decimalIsAtLeast(actual: ExactDecimal, expected: ExactDecimal) {
+  const scale = Math.max(actual.scale, expected.scale);
+  const actualUnits = actual.coefficient * 10n ** BigInt(scale - actual.scale);
+  const expectedUnits =
+    expected.coefficient * 10n ** BigInt(scale - expected.scale);
+  return actualUnits >= expectedUnits;
 }
 
 const NONTERMINAL_STATUS_RANK: Record<
@@ -536,14 +574,22 @@ export default async function billingRoutes(fastify: FastifyInstance) {
       return reply.status(400).send({ error: "Invalid payment payload" });
     }
 
-    if (
-      status === "finished" &&
-      parentPaymentId === null &&
-      !hasPositiveProviderAmount(payload.actually_paid)
-    ) {
-      return reply
-        .status(400)
-        .send({ error: "Finished payment has no positive actually_paid amount" });
+    if (status === "finished" && parentPaymentId === null) {
+      // NOWPayments can mark an underpaid deposit as finished by merchant setting.
+      // Require the actual amount to meet the quoted crypto amount, without floats.
+      const actuallyPaid = parseExactDecimal(payload.actually_paid);
+      const payAmount = parseExactDecimal(payload.pay_amount);
+      if (
+        !actuallyPaid ||
+        actuallyPaid.coefficient <= 0n ||
+        !payAmount ||
+        payAmount.coefficient <= 0n ||
+        !decimalIsAtLeast(actuallyPaid, payAmount)
+      ) {
+        return reply.status(400).send({
+          error: "Finished payment amount does not meet the quoted pay_amount",
+        });
+      }
     }
 
     const outcome = await db.transaction<WebhookOutcome>(async (tx) => {

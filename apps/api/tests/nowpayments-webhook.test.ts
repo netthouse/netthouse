@@ -317,6 +317,7 @@ function makePayload(overrides: Record<string, unknown> = {}) {
     invoice_id: INVOICE_ID,
     order_id: ORDER_ID,
     payment_status: "finished",
+    pay_amount: "28.90324852",
     actually_paid: "28.90324852",
     price_amount: 29,
     price_currency: "usd",
@@ -455,7 +456,7 @@ describe("NOWPayments subscription payment lifecycle", () => {
 
       expect(response.statusCode).toBe(400);
       expect(response.json()).toEqual({
-        error: "Finished payment has no positive actually_paid amount",
+        error: "Finished payment amount does not meet the quoted pay_amount",
       });
       expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
       expect(state.attempts[0]).toMatchObject({
@@ -467,6 +468,72 @@ describe("NOWPayments subscription payment lifecycle", () => {
       await app.close();
     },
   );
+
+  it.each(["28.90324851", "1", "0.10000000000000000"])(
+    "rejects a finished payment below the quoted crypto amount (%s)",
+    async (actuallyPaid) => {
+      const before = { ...state.subscriptions[0] };
+      const app = await createApp();
+      const response = await sendWebhook(
+        app,
+        makePayload({
+          pay_amount:
+            actuallyPaid === "0.10000000000000000"
+              ? "0.10000000000000001"
+              : "28.90324852",
+          actually_paid: actuallyPaid,
+        }),
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        error: "Finished payment amount does not meet the quoted pay_amount",
+      });
+      expect(state.subscriptions[0]).toEqual(before);
+      expect(state.attempts[0]).toMatchObject({
+        status: "pending",
+        providerPaymentId: null,
+      });
+      expect(state.payments).toHaveLength(0);
+      expect(state.updateHistory).toHaveLength(0);
+      await app.close();
+    },
+  );
+
+  it.each([null, undefined, 0, "0", "not-a-number", "-1"])(
+    "rejects a finished payment when pay_amount is missing or invalid (%s)",
+    async (payAmount) => {
+      const app = await createApp();
+      const response = await sendWebhook(
+        app,
+        makePayload({ pay_amount: payAmount }),
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
+      expect(state.attempts[0]).toMatchObject({
+        status: "pending",
+        providerPaymentId: null,
+      });
+      expect(state.payments).toHaveLength(0);
+      await app.close();
+    },
+  );
+
+  it("accepts an exact or overpaid quoted crypto amount", async () => {
+    const app = await createApp();
+    const response = await sendWebhook(
+      app,
+      makePayload({ actually_paid: "29.00000000" }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(state.subscriptions[0]).toMatchObject({
+      tier: "pro",
+      periodSourceAttemptId: ATTEMPT_ID,
+    });
+    await app.close();
+  });
 
   it("rejects tampering with a nested signed field before reading payment state", async () => {
     const app = await createApp();
