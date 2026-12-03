@@ -20,6 +20,20 @@ const NOWPAYMENTS_PRODUCTION_IPN_URL =
   "https://api.netthouse.com/webhooks/nowpayments";
 const NOWPAYMENTS_PRODUCTION_WEB_URL = "https://app.netthouse.com";
 const NOWPAYMENTS_PRODUCTION_CURRENCY = "usdcbase";
+const SUPPORTED_NOWPAYMENTS_PRODUCTION_CURRENCIES = [
+  "usdcbase",
+  "usdc",
+  "usdcmatic",
+  "usdcalgo",
+  "usdcbsc",
+  "usdcarb",
+  "usdcop",
+  "usdcsol",
+  "usdcarc20",
+] as const;
+const SUPPORTED_NOWPAYMENTS_PRODUCTION_CURRENCY_SET = new Set<string>(
+  SUPPORTED_NOWPAYMENTS_PRODUCTION_CURRENCIES,
+);
 const SUPPORTED_NOWPAYMENTS_SANDBOX_CURRENCIES = new Set([
   "usdc",
   "usdcmatic",
@@ -75,7 +89,14 @@ function requiredEnvironmentValue(name: string) {
   return value;
 }
 
-function getSandboxPayCurrency() {
+function invalidPayCurrencyError() {
+  return Object.assign(
+    new Error("Selected USDC network is not available"),
+    { statusCode: 400 },
+  );
+}
+
+function getSandboxPayCurrency(requestedPayCurrency?: unknown) {
   const currency = requiredEnvironmentValue(
     "NOWPAYMENTS_SANDBOX_PAY_CURRENCY",
   ).toLowerCase();
@@ -83,6 +104,30 @@ function getSandboxPayCurrency() {
     throw configurationError(
       "NOWPAYMENTS_SANDBOX_PAY_CURRENCY must be usdc or usdcmatic",
     );
+  }
+  if (requestedPayCurrency !== undefined) {
+    if (
+      typeof requestedPayCurrency !== "string" ||
+      requestedPayCurrency.trim().toLowerCase() !== currency
+    ) {
+      throw invalidPayCurrencyError();
+    }
+  }
+  return currency;
+}
+
+function getProductionPayCurrency(requestedPayCurrency?: unknown) {
+  if (requestedPayCurrency === undefined) {
+    // Keep existing clients on the current Base route during staggered deploys.
+    return NOWPAYMENTS_PRODUCTION_CURRENCY;
+  }
+  if (typeof requestedPayCurrency !== "string") {
+    throw invalidPayCurrencyError();
+  }
+
+  const currency = requestedPayCurrency.trim().toLowerCase();
+  if (!SUPPORTED_NOWPAYMENTS_PRODUCTION_CURRENCY_SET.has(currency)) {
+    throw invalidPayCurrencyError();
   }
   return currency;
 }
@@ -132,7 +177,23 @@ function getNowPaymentsMode(): NowPaymentsMode | null {
   return mode === "sandbox" || mode === "production" ? mode : null;
 }
 
-function getNowPaymentsConfig(): NowPaymentsConfig {
+function getAvailablePayCurrencies() {
+  const mode = getNowPaymentsMode();
+  if (mode === "production") {
+    return [...SUPPORTED_NOWPAYMENTS_PRODUCTION_CURRENCIES];
+  }
+  if (mode === "sandbox") {
+    const currency = process.env.NOWPAYMENTS_SANDBOX_PAY_CURRENCY
+      ?.trim()
+      .toLowerCase();
+    return currency && SUPPORTED_NOWPAYMENTS_SANDBOX_CURRENCIES.has(currency)
+      ? [currency]
+      : [];
+  }
+  return [];
+}
+
+function getNowPaymentsConfig(requestedPayCurrency?: unknown): NowPaymentsConfig {
   const mode = getNowPaymentsMode();
   if (!mode) {
     throw configurationError(
@@ -157,7 +218,7 @@ function getNowPaymentsConfig(): NowPaymentsConfig {
       apiKey: requiredEnvironmentValue("NOWPAYMENTS_SANDBOX_API_KEY"),
       ipnCallbackUrl,
       webBaseUrl,
-      payCurrency: getSandboxPayCurrency(),
+      payCurrency: getSandboxPayCurrency(requestedPayCurrency),
     };
   }
 
@@ -173,7 +234,7 @@ function getNowPaymentsConfig(): NowPaymentsConfig {
         /\/+$/,
         "",
       ),
-    payCurrency: NOWPAYMENTS_PRODUCTION_CURRENCY,
+    payCurrency: getProductionPayCurrency(requestedPayCurrency),
   };
 }
 
@@ -385,6 +446,7 @@ export default async function billingRoutes(fastify: FastifyInstance) {
     return {
       tier,
       commissionPercent: TIERS[tier].commissionPercent,
+      availablePayCurrencies: getAvailablePayCurrencies(),
       // Payment-attempt status is no longer exposed as entitlement status.
       status: expired
         ? "expired"
@@ -396,9 +458,10 @@ export default async function billingRoutes(fastify: FastifyInstance) {
   });
 
   fastify.post("/billing/checkout", async (request, reply) => {
-    const { orgId, tier } = request.body as {
+    const { orgId, tier, payCurrency } = request.body as {
       orgId?: string;
       tier?: string;
+      payCurrency?: unknown;
     };
     if (!orgId || (tier !== "pro" && tier !== "enterprise")) {
       return reply
@@ -416,8 +479,18 @@ export default async function billingRoutes(fastify: FastifyInstance) {
 
     let config: NowPaymentsConfig;
     try {
-      config = getNowPaymentsConfig();
+      config = getNowPaymentsConfig(payCurrency);
     } catch (error) {
+      if (
+        error !== null &&
+        typeof error === "object" &&
+        "statusCode" in error &&
+        error.statusCode === 400
+      ) {
+        return reply
+          .status(400)
+          .send({ error: "Selected USDC network is not available" });
+      }
       request.log.error({ error }, "NOWPayments configuration is unavailable");
       return reply.status(503).send({
         error: "Crypto checkout is not configured for the selected environment",
