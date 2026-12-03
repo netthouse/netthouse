@@ -317,6 +317,8 @@ function makePayload(overrides: Record<string, unknown> = {}) {
     invoice_id: INVOICE_ID,
     order_id: ORDER_ID,
     payment_status: "finished",
+    pay_amount: "28.90324852",
+    actually_paid: "28.90324852",
     price_amount: 29,
     price_currency: "usd",
     pay_currency: "usdcbase",
@@ -337,8 +339,11 @@ function sortRecursivelyForSignature(value: unknown): unknown {
   );
 }
 
-function signatureFor(value: Record<string, unknown>): string {
-  return createHmac("sha512", IPN_SECRET)
+function signatureFor(
+  value: Record<string, unknown>,
+  secret = IPN_SECRET,
+): string {
+  return createHmac("sha512", secret)
     .update(JSON.stringify(sortRecursivelyForSignature(value)))
     .digest("hex");
 }
@@ -409,6 +414,7 @@ function setRenewalFixture() {
 }
 
 beforeEach(() => {
+  vi.stubEnv("NOWPAYMENTS_MODE", "production");
   vi.stubEnv("NOWPAYMENTS_IPN_SECRET", IPN_SECRET);
   mockRequireOwnClerkOrg.mockReset();
   state.organizations = [{ id: ORG_A, name: "Test organization" }];
@@ -435,6 +441,96 @@ describe("NOWPayments subscription payment lifecycle", () => {
     expect(state.subscriptions[0]).toMatchObject({
       tier: "pro",
       status: "active",
+    });
+    await app.close();
+  });
+
+  it.each([0, "0", "0.000000", null, undefined])(
+    "rejects finished payment with non-positive or missing actually_paid (%s)",
+    async (actuallyPaid) => {
+      const app = await createApp();
+      const response = await sendWebhook(
+        app,
+        makePayload({ actually_paid: actuallyPaid }),
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        error: "Finished payment amount does not meet the quoted pay_amount",
+      });
+      expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
+      expect(state.attempts[0]).toMatchObject({
+        status: "pending",
+        providerPaymentId: null,
+      });
+      expect(state.payments).toHaveLength(0);
+      expect(state.updateHistory).toHaveLength(0);
+      await app.close();
+    },
+  );
+
+  it.each(["28.90324851", "1", "0.10000000000000000"])(
+    "rejects a finished payment below the quoted crypto amount (%s)",
+    async (actuallyPaid) => {
+      const before = { ...state.subscriptions[0] };
+      const app = await createApp();
+      const response = await sendWebhook(
+        app,
+        makePayload({
+          pay_amount:
+            actuallyPaid === "0.10000000000000000"
+              ? "0.10000000000000001"
+              : "28.90324852",
+          actually_paid: actuallyPaid,
+        }),
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        error: "Finished payment amount does not meet the quoted pay_amount",
+      });
+      expect(state.subscriptions[0]).toEqual(before);
+      expect(state.attempts[0]).toMatchObject({
+        status: "pending",
+        providerPaymentId: null,
+      });
+      expect(state.payments).toHaveLength(0);
+      expect(state.updateHistory).toHaveLength(0);
+      await app.close();
+    },
+  );
+
+  it.each([null, undefined, 0, "0", "not-a-number", "-1"])(
+    "rejects a finished payment when pay_amount is missing or invalid (%s)",
+    async (payAmount) => {
+      const app = await createApp();
+      const response = await sendWebhook(
+        app,
+        makePayload({ pay_amount: payAmount }),
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
+      expect(state.attempts[0]).toMatchObject({
+        status: "pending",
+        providerPaymentId: null,
+      });
+      expect(state.payments).toHaveLength(0);
+      await app.close();
+    },
+  );
+
+  it("accepts an exact or overpaid quoted crypto amount", async () => {
+    const app = await createApp();
+    const response = await sendWebhook(
+      app,
+      makePayload({ actually_paid: "29.00000000" }),
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(state.subscriptions[0]).toMatchObject({
+      tier: "pro",
+      periodSourceAttemptId: ATTEMPT_ID,
     });
     await app.close();
   });
@@ -858,6 +954,21 @@ describe("NOWPayments subscription payment lifecycle", () => {
       url: "https://nowpayments.example/mock-invoice",
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.nowpayments.io/v1/invoice",
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          "x-api-key": "mock-only-nowpayments-api-key",
+        }),
+      }),
+    );
+    const [, productionRequest] = fetchMock.mock.calls[0] as [
+      string,
+      RequestInit,
+    ];
+    expect(JSON.parse(String(productionRequest.body))).toMatchObject({
+      pay_currency: "usdcbase",
+    });
     expect(state.attempts).toHaveLength(2);
     expect(state.attempts[1]).toMatchObject({
       orgId: ORG_A,
@@ -887,6 +998,264 @@ describe("NOWPayments subscription payment lifecycle", () => {
       commissionPercent: 2,
       status: "active",
     });
+    await app.close();
+  });
+
+  it("uses only sandbox credentials, endpoints, callback, and redirects in sandbox mode", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_API_KEY", "mock-sandbox-api-key");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_PAY_CURRENCY", "usdc");
+    vi.stubEnv(
+      "NOWPAYMENTS_SANDBOX_IPN_URL",
+      "https://api-preview.onrender.com/webhooks/nowpayments",
+    );
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_WEB_URL", "https://web-preview.onrender.com");
+    vi.stubEnv("NOWPAYMENTS_API_KEY", "live-key-must-not-be-used");
+    vi.stubEnv("NOWPAYMENTS_IPN_SECRET", "live-secret-must-not-be-used");
+    vi.stubEnv(
+      "NOWPAYMENTS_IPN_URL",
+      "https://api.netthouse.com/webhooks/nowpayments",
+    );
+    vi.stubEnv("WEB_URL", "https://app.netthouse.com");
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: "sandbox-invoice-123",
+        invoice_url: "https://sandbox.nowpayments.example/invoice-123",
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro" },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://api-sandbox.nowpayments.io/v1/invoice");
+    expect((init.headers as Record<string, string>)["x-api-key"]).toBe(
+      "mock-sandbox-api-key",
+    );
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      pay_currency: "usdc",
+      price_currency: "usd",
+      ipn_callback_url:
+        "https://api-preview.onrender.com/webhooks/nowpayments",
+      success_url: "https://web-preview.onrender.com/billing?success=true",
+      cancel_url: "https://web-preview.onrender.com/billing?canceled=true",
+    });
+    expect(state.attempts[1]).toMatchObject({
+      payCurrency: "usdc",
+      status: "pending",
+    });
+    expect(JSON.stringify(body)).not.toContain("netthouse.com");
+    await app.close();
+  });
+
+  it.each(["", "usdcbase", "eth"])(
+    "fails closed for an absent or unsupported sandbox currency (%s)",
+    async (currency) => {
+      vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_API_KEY", "mock-sandbox-api-key");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_PAY_CURRENCY", currency);
+      vi.stubEnv(
+        "NOWPAYMENTS_SANDBOX_IPN_URL",
+        "https://api-preview.onrender.com/webhooks/nowpayments",
+      );
+      vi.stubEnv(
+        "NOWPAYMENTS_SANDBOX_WEB_URL",
+        "https://web-preview.onrender.com",
+      );
+
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        payload: { orgId: ORG_A, tier: "pro" },
+      });
+
+      expect(response.statusCode).toBe(503);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(state.attempts).toHaveLength(1);
+      await app.close();
+    },
+  );
+
+  it("records a sandbox provider rejection as failed without returning provider details", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_API_KEY", "mock-sandbox-api-key");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_PAY_CURRENCY", "usdc");
+    vi.stubEnv(
+      "NOWPAYMENTS_SANDBOX_IPN_URL",
+      "https://api-preview.onrender.com/webhooks/nowpayments",
+    );
+    vi.stubEnv(
+      "NOWPAYMENTS_SANDBOX_WEB_URL",
+      "https://web-preview.onrender.com",
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          code: "CURRENCY_NOT_AVAILABLE",
+          message: "Sandbox currency is not available",
+        }),
+      }),
+    );
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro" },
+    });
+
+    expect(response.statusCode).toBe(502);
+    expect(response.json()).toEqual({
+      error: "Failed to create crypto checkout",
+    });
+    expect(state.attempts[1]).toMatchObject({
+      payCurrency: "usdc",
+      status: "failed",
+    });
+    expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
+    await app.close();
+  });
+
+  it("fails closed when sandbox configuration is incomplete instead of using live credentials", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_URL", "https://api-preview.onrender.com/webhooks/nowpayments");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_WEB_URL", "https://web-preview.onrender.com");
+    vi.stubEnv("NOWPAYMENTS_API_KEY", "live-key-must-not-be-used");
+    vi.stubEnv("NOWPAYMENTS_IPN_SECRET", IPN_SECRET);
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro" },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.attempts).toHaveLength(1);
+    await app.close();
+  });
+
+  it("fails closed when mode is missing or invalid instead of defaulting to production", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "");
+    vi.stubEnv("NOWPAYMENTS_API_KEY", "live-key-must-not-be-used");
+    vi.stubEnv("NOWPAYMENTS_IPN_SECRET", IPN_SECRET);
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro" },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.attempts).toHaveLength(1);
+    await app.close();
+  });
+
+  it.each([
+    "https://api.netthouse.com/webhooks/nowpayments",
+    "https://api.netthouse.com./webhooks/nowpayments",
+  ])(
+    "rejects a production callback URL in sandbox mode (%s)",
+    async (sandboxIpnUrl) => {
+      vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_API_KEY", "mock-sandbox-api-key");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+      vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_URL", sandboxIpnUrl);
+      vi.stubEnv(
+        "NOWPAYMENTS_SANDBOX_WEB_URL",
+        "https://web-preview.onrender.com",
+      );
+
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        payload: { orgId: ORG_A, tier: "pro" },
+      });
+
+      expect(response.statusCode).toBe(503);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(state.attempts).toHaveLength(1);
+      await app.close();
+    },
+  );
+
+  it("rejects a production web redirect URL in sandbox mode", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_API_KEY", "mock-sandbox-api-key");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+    vi.stubEnv(
+      "NOWPAYMENTS_SANDBOX_IPN_URL",
+      "https://api-preview.onrender.com/webhooks/nowpayments",
+    );
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_WEB_URL", "https://app.netthouse.com");
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const app = await createApp();
+
+    const response = await app.inject({
+      method: "POST",
+      url: "/billing/checkout",
+      payload: { orgId: ORG_A, tier: "pro" },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.attempts).toHaveLength(1);
+    await app.close();
+  });
+
+  it("verifies sandbox IPNs only with the sandbox IPN secret", async () => {
+    vi.stubEnv("NOWPAYMENTS_MODE", "sandbox");
+    vi.stubEnv("NOWPAYMENTS_SANDBOX_IPN_SECRET", "mock-sandbox-ipn-secret");
+    state.attempts[0] = makeAttempt({ payCurrency: "usdc" });
+    const body = makePayload({ pay_currency: "usdc" });
+    const app = await createApp();
+
+    const liveSignedResponse = await sendWebhook(app, body, signatureFor(body));
+    expect(liveSignedResponse.statusCode).toBe(401);
+    expect(state.selectCount).toBe(0);
+
+    const sandboxSignedResponse = await sendWebhook(
+      app,
+      body,
+      signatureFor(body, "mock-sandbox-ipn-secret"),
+    );
+    expect(sandboxSignedResponse.statusCode).toBe(200);
+    expect(state.subscriptions[0]).toMatchObject({ tier: "pro", status: "active" });
     await app.close();
   });
 
