@@ -317,6 +317,7 @@ function makePayload(overrides: Record<string, unknown> = {}) {
     invoice_id: INVOICE_ID,
     order_id: ORDER_ID,
     payment_status: "finished",
+    actually_paid: "28.90324852",
     price_amount: 29,
     price_currency: "usd",
     pay_currency: "usdcbase",
@@ -442,6 +443,30 @@ describe("NOWPayments subscription payment lifecycle", () => {
     });
     await app.close();
   });
+
+  it.each([0, "0", "0.000000", null, undefined])(
+    "rejects finished payment with non-positive or missing actually_paid (%s)",
+    async (actuallyPaid) => {
+      const app = await createApp();
+      const response = await sendWebhook(
+        app,
+        makePayload({ actually_paid: actuallyPaid }),
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        error: "Finished payment has no positive actually_paid amount",
+      });
+      expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
+      expect(state.attempts[0]).toMatchObject({
+        status: "pending",
+        providerPaymentId: null,
+      });
+      expect(state.payments).toHaveLength(0);
+      expect(state.updateHistory).toHaveLength(0);
+      await app.close();
+    },
+  );
 
   it("rejects tampering with a nested signed field before reading payment state", async () => {
     const app = await createApp();

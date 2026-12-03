@@ -29,6 +29,8 @@ NOWPAYMENTS_SANDBOX_PAY_CURRENCY=usdc
 
 До создания sandbox invoice проверь настройки Preview-сервиса: `NOWPAYMENTS_MODE=sandbox`, подключение к Preview-базе и Preview-адреса web/API. Checkout остаётся по пути `/billing/checkout`, но обратится к sandbox API только при корректном режиме и наличии всех sandbox-переменных.
 
+Webhook со статусом `finished` не активирует подписку, если `actually_paid` отсутствует, не является числом или равен нулю. Это предотвращает ложную активацию на Sandbox, где в истории может появиться `finished` при `Actually paid: 0`. Такая invoice не является подтверждением полученных средств; не запускай оплату и не трактуй Sandbox-статус как Production-подтверждение.
+
 ## Ограничение Sandbox
 
 Netthouse создаёт invoice через `POST /invoice`. NOWPayments публично называет Ethereum USDC `USDC`, а Polygon USDC — `USDCMATIC`; API-переменная для Sandbox нормализуется в нижний регистр (`usdc`/`usdcmatic`). Источники: [USDC Ethereum](https://nowpayments.io/supported-coins/usdc-payments) и [USDC Polygon](https://nowpayments.io/supported-coins/usdcmatic-payments). В [официальном руководстве NOWPayments Sandbox](https://documenter.getpostman.com/view/7907941/T1LSCRHC) тестовые `case`-сценарии описаны для `create payment`, а также указано, что Sandbox с 2025 года не синхронизируется с Production и совместимость не гарантируется. Точный текст ошибки провайдера логируется только в ограниченных, очищенных полях; секреты и полный ответ не записываются. Доступная документация не подтверждает эмуляцию всех статусов именно для invoice-flow. Успешное завершение, ошибки, истечение, возвраты, дубли webhook и переходы подписки по-прежнему покрываются mock-тестами. Не заменяй эту проверку реальным платежом или testnet-переводом.

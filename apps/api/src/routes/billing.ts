@@ -276,6 +276,17 @@ function parseDecimalMicros(value: unknown): bigint | null {
   );
 }
 
+function hasPositiveProviderAmount(value: unknown): boolean {
+  const raw =
+    typeof value === "number" && Number.isFinite(value)
+      ? String(value)
+      : typeof value === "string"
+        ? value.trim()
+        : "";
+  const match = /^(\d+)(?:\.(\d+))?(?:e[+-]?\d+)?$/i.exec(raw);
+  return Boolean(match && /[1-9]/.test(`${match[1]}${match[2] ?? ""}`));
+}
+
 const NONTERMINAL_STATUS_RANK: Record<
   "waiting" | "confirming" | "confirmed" | "sending" | "partially_paid",
   number
@@ -523,6 +534,16 @@ export default async function billingRoutes(fastify: FastifyInstance) {
       !status
     ) {
       return reply.status(400).send({ error: "Invalid payment payload" });
+    }
+
+    if (
+      status === "finished" &&
+      parentPaymentId === null &&
+      !hasPositiveProviderAmount(payload.actually_paid)
+    ) {
+      return reply
+        .status(400)
+        .send({ error: "Finished payment has no positive actually_paid amount" });
     }
 
     const outcome = await db.transaction<WebhookOutcome>(async (tx) => {
