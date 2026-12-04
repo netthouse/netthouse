@@ -540,8 +540,13 @@ describe("NOWPayments subscription payment lifecycle", () => {
       const fetchMock = vi.fn().mockResolvedValue(
         new Response(
           JSON.stringify({
-            id: "cp-created-invoice",
-            checkoutLink: "https://www.coinpayments.net/checkout/cp-created-invoice",
+            invoices: [
+              {
+                id: "cp-created-invoice",
+                checkoutLink:
+                  "https://www.coinpayments.net/checkout/cp-created-invoice",
+              },
+            ],
           }),
           { status: 201, headers: { "content-type": "application/json" } },
         ),
@@ -578,6 +583,45 @@ describe("NOWPayments subscription payment lifecycle", () => {
         payCurrency: "ltct",
         providerInvoiceId: "cp-created-invoice",
       });
+      await app.close();
+    });
+
+    it("records CoinPayments validation errors as a failed attempt without exposing them to the buyer", async () => {
+      configureCoinPayments();
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            title: "One or more validation errors occurred.",
+            status: 400,
+            errors: {
+              "payment.paymentCurrency": [
+                "Currency is not available for this account.",
+              ],
+            },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        headers: { host: "netthouse-api-sandbox-preview.onrender.com" },
+        payload: { orgId: ORG_A, tier: "pro", payCurrency: "ltct" },
+      });
+
+      expect(response.statusCode).toBe(502);
+      expect(response.json()).toEqual({
+        error: "Failed to create crypto checkout",
+      });
+      expect(state.attempts.at(-1)).toMatchObject({
+        provider: "coinpayments",
+        payCurrency: "ltct",
+        status: "failed",
+        providerInvoiceId: null,
+      });
+      expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
       await app.close();
     });
 

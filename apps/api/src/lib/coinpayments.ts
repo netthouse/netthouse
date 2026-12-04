@@ -157,6 +157,144 @@ export function buildCoinPaymentsInvoiceBody(input: {
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function getCoinPaymentsInvoiceResponseFields(value: unknown) {
+  if (!isRecord(value)) return null;
+
+  const pending: Array<{ record: Record<string, unknown>; depth: number }> = [
+    { record: value, depth: 0 },
+  ];
+  const visited = new Set<Record<string, unknown>>();
+
+  while (pending.length > 0) {
+    const current = pending.shift()!;
+    if (visited.has(current.record)) continue;
+    visited.add(current.record);
+
+    const id = current.record.id;
+    const checkoutLink =
+      current.record.checkoutLink ??
+      current.record.checkout_url ??
+      current.record.link ??
+      current.record.url;
+    if (
+      (typeof id === "string" || typeof id === "number") &&
+      typeof checkoutLink === "string"
+    ) {
+      return current.record;
+    }
+
+    if (current.depth >= 3) continue;
+    for (const key of ["invoice", "data"]) {
+      const nested = current.record[key];
+      if (isRecord(nested)) {
+        pending.push({ record: nested, depth: current.depth + 1 });
+      }
+    }
+    const invoices = current.record.invoices;
+    if (Array.isArray(invoices)) {
+      for (const invoice of invoices) {
+        if (isRecord(invoice)) {
+          pending.push({ record: invoice, depth: current.depth + 1 });
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function sanitizeCoinPaymentsDiagnostic(value: unknown, depth = 0): unknown {
+  if (depth > 4) return "[truncated]";
+  if (typeof value === "string") {
+    return value
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(
+        /(api[-_ ]?key|client[-_ ]?secret|secret|token|password|authorization|signature)\s*[:=]\s*[^\s,;]+/gi,
+        "$1=[redacted]",
+      )
+      .trim()
+      .slice(0, 300);
+  }
+  if (typeof value === "number" || typeof value === "boolean" || value === null) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 10)
+      .map((entry) => sanitizeCoinPaymentsDiagnostic(entry, depth + 1));
+  }
+  if (!isRecord(value)) return undefined;
+
+  const sensitiveKey =
+    /(api[-_ ]?key|client[-_ ]?secret|secret|token|password|authorization|signature)/i;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !sensitiveKey.test(key))
+      .slice(0, 20)
+      .map(([key, entry]) => [
+        key.slice(0, 80),
+        sanitizeCoinPaymentsDiagnostic(entry, depth + 1),
+      ]),
+  );
+}
+
+export function getCoinPaymentsProviderErrorFields(value: unknown) {
+  if (typeof value === "string") {
+    return {
+      providerErrorMessage: sanitizeCoinPaymentsDiagnostic(value),
+    };
+  }
+  if (!isRecord(value)) return {};
+
+  const error = isRecord(value.error) ? value.error : null;
+  const data = isRecord(value.data) ? value.data : null;
+  const nestedError = data && isRecord(data.error) ? data.error : null;
+  const sources = [value, error, data, nestedError].filter(
+    (source): source is Record<string, unknown> => source !== null,
+  );
+  const firstValue = (keys: string[]) => {
+    for (const source of sources) {
+      for (const key of keys) {
+        const candidate = source[key];
+        if (typeof candidate === "string" || typeof candidate === "number") {
+          return candidate;
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const code = firstValue(["code", "errorCode", "error_code", "statusCode"]);
+  const message = firstValue([
+    "message",
+    "error_description",
+    "detail",
+    "title",
+    "error",
+  ]);
+  const validationErrors = sources
+    .map((source) =>
+      source.errors ?? source.validationErrors ?? source.fieldErrors,
+    )
+    .find((candidate) => candidate !== undefined);
+
+  const result: Record<string, unknown> = {};
+  if (code !== undefined) {
+    result.providerErrorCode = sanitizeCoinPaymentsDiagnostic(code);
+  }
+  if (message !== undefined) {
+    result.providerErrorMessage = sanitizeCoinPaymentsDiagnostic(message);
+  }
+  if (validationErrors !== undefined) {
+    result.providerValidationErrors = sanitizeCoinPaymentsDiagnostic(validationErrors);
+  }
+  return result;
+}
+
 export function createCoinPaymentsSignature(input: {
   method: string;
   url: string;

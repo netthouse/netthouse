@@ -16,6 +16,8 @@ import {
 import {
   buildCoinPaymentsInvoiceBody,
   COINPAYMENTS_USD_CURRENCY_ID,
+  getCoinPaymentsInvoiceResponseFields,
+  getCoinPaymentsProviderErrorFields,
   getCoinPaymentsConfig,
   getCoinPaymentsCurrencyId,
   getCoinPaymentsPayCurrencies,
@@ -632,24 +634,26 @@ export default async function billingRoutes(fastify: FastifyInstance) {
         return reply.status(502).send({ error: "Failed to create crypto checkout" });
       }
 
-      let data: Record<string, unknown> = {};
+      let responseData: unknown = {};
       try {
-        const parsed = await response.json();
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          data = parsed as Record<string, unknown>;
+        const responseText = await response.text();
+        if (responseText.trim()) {
+          try {
+            responseData = JSON.parse(responseText) as unknown;
+          } catch {
+            responseData = responseText;
+          }
         }
       } catch {
         // An unreadable provider response is handled as a failed invoice attempt.
       }
-      const nested =
-        data.invoice && typeof data.invoice === "object" && !Array.isArray(data.invoice)
-          ? (data.invoice as Record<string, unknown>)
-          : data.data && typeof data.data === "object" && !Array.isArray(data.data)
-            ? (data.data as Record<string, unknown>)
-            : data;
-      const invoiceId = nested.id;
+      const invoiceResponse = getCoinPaymentsInvoiceResponseFields(responseData);
+      const invoiceId = invoiceResponse?.id;
       const checkoutLink =
-        nested.checkoutLink ?? nested.checkout_url ?? nested.link ?? nested.url;
+        invoiceResponse?.checkoutLink ??
+        invoiceResponse?.checkout_url ??
+        invoiceResponse?.link ??
+        invoiceResponse?.url;
       let safeCheckoutLink: string | null = null;
       if (typeof checkoutLink === "string") {
         try {
@@ -677,7 +681,7 @@ export default async function billingRoutes(fastify: FastifyInstance) {
           {
             status: response.status,
             orderId,
-            ...getProviderErrorFields(data),
+            ...getCoinPaymentsProviderErrorFields(responseData),
           },
           "CoinPayments invoice creation failed",
         );

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildCoinPaymentsInvoiceBody,
   createCoinPaymentsRequestHeaders,
+  getCoinPaymentsInvoiceResponseFields,
+  getCoinPaymentsProviderErrorFields,
   getCoinPaymentsConfig,
   getCoinPaymentsCurrencyId,
   getCoinPaymentsPayCurrencies,
@@ -77,6 +79,38 @@ describe("CoinPayments config and currency boundaries", () => {
     expect(body.items[0]?.customId).toBe("netthouse:org:pro:attempt");
     expect(body.webhooks[0]?.notificationsUrl).toBe(PREVIEW_WEBHOOK_URL);
     expect(body.webhooks[0]?.notifications).toContain("invoiceCompleted");
+  });
+
+  it("reads the invoice from the documented V2 invoices response array", () => {
+    const invoice = {
+      id: "cp-created-invoice",
+      checkoutLink: "https://www.coinpayments.net/checkout/cp-created-invoice",
+    };
+    expect(
+      getCoinPaymentsInvoiceResponseFields({ invoices: [invoice] }),
+    ).toEqual(invoice);
+    expect(
+      getCoinPaymentsInvoiceResponseFields({ data: { invoices: [invoice] } }),
+    ).toEqual(invoice);
+  });
+
+  it("extracts validation details from a CoinPayments 400 without logging secret fields", () => {
+    expect(
+      getCoinPaymentsProviderErrorFields({
+        title: "One or more validation errors occurred.",
+        status: 400,
+        clientSecret: "must-not-be-logged",
+        errors: {
+          "payment.paymentCurrency": ["Currency is not available for this account."],
+          apiKey: ["must-not-be-logged"],
+        },
+      }),
+    ).toEqual({
+      providerErrorMessage: "One or more validation errors occurred.",
+      providerValidationErrors: {
+        "payment.paymentCurrency": ["Currency is not available for this account."],
+      },
+    });
   });
 
   it("matches the exact contract address as well as the numeric currency id", () => {
