@@ -2,9 +2,21 @@
 
 ## Перед началом
 
-Изменения пока находятся только в локальной ветке `feat/coinpayments-ltct-preview`. Не было commit, push, deploy или создания invoice. Поэтому сначала нужно отдельно разрешить подготовку/отправку ветки и Preview deploy; текущая инструкция сама по себе не включает платёжный процесс. Live service и NOWPayments-настройки не трогать.
+Интеграция находится в PR #11 на ветке `feat/coinpayments-ltct-preview`; PR не слит. Эта инструкция не разрешает merge, изменения Live, перевод средств или создание invoice. Live service и NOWPayments-настройки не трогать.
 
 LTCT — бесплатная тестовая валюта Litecoin Testnet без реальной стоимости, а не отдельный CoinPayments API sandbox. После Preview deploy запросы будут идти в ваш CoinPayments merchant account с новым Client ID/secret; выбор сети на сервере жёстко ограничен LTCT. Это проверяет Preview checkout и callback, но не доказывает, что Live USDT/USDC settlement и выплаты работают. [1] [2]
+
+## Clerk: разрешённый Preview origin
+
+API проверяет, с какого frontend origin выдан Clerk token. Preview API по умолчанию разрешает только production-домены Netthouse и localhost, поэтому Vercel Preview origin нужно явно добавить после того, как версия API с этой поддержкой будет развёрнута.
+
+В Render откройте именно `netthouse-api-sandbox-preview` → Environment и добавьте `CLERK_EXTRA_AUTHORIZED_PARTIES`. Укажите точный HTTPS origin из Vercel Deployment Details и стабильный branch alias Preview (если вы используете оба адреса), через запятую, без путей. Например:
+
+```text
+CLERK_EXTRA_AUTHORIZED_PARTIES=https://<точный-preview-host>.vercel.app,https://<preview-branch-alias>.vercel.app
+```
+
+Не задавайте эту переменную в Live `netthouse-api`. Не меняйте Clerk secret/publishable keys в рамках этого шага. Если после Preview redeploy ошибка 401 сохранится, отдельно сверить, что Vercel Preview publishable key и Render Preview `CLERK_SECRET_KEY` относятся к одному Clerk instance; сами значения ключей никому не отправлять.
 
 ## Настройки Render — только Preview
 
