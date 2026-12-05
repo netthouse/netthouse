@@ -207,7 +207,19 @@ export default async function BillingPage() {
             <div className="text-sm text-slate-600 mb-4">
               {L.commission}: <strong>{plan.commission}%</strong>
             </div>
-            {billing.tier === plan.id && isPaidTier ? (
+            {billing.tier === plan.id && isPaidTier && billing.status === "active" ? (
+              <div>
+                <button
+                  disabled
+                  className="min-h-11 w-full cursor-not-allowed rounded-md bg-slate-100 px-4 py-2 text-slate-500"
+                >
+                  ✓ {L.activePlan}
+                </button>
+                <p className="mt-2 text-xs leading-5 text-slate-600" role="status">
+                  {L.renewalAvailableAfterPeriod}
+                </p>
+              </div>
+            ) : billing.tier === plan.id && isPaidTier ? (
               <form action={`/api/billing/checkout`} method="POST">
                 <input type="hidden" name="orgId" value={orgId} />
                 <input type="hidden" name="tier" value={plan.id} />
