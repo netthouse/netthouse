@@ -1,9 +1,26 @@
 {
+  
   "$schema": "https://turbo.build/schema.json",
+  
   "extends": ["//"],
+  
   "tasks": {
+    
     "build": {
-      "env": ["CLERK_SECRET_KEY"]
+      
+      "env": ["CLERK_SECRET_KEY", "NEXT_PUBLIC_API_URL"]
+      
     }
+    
   }
+  
 }
+
+
+
+
+
+
+
+
+
