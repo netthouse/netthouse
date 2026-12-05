@@ -511,6 +511,36 @@ describe("NOWPayments subscription payment lifecycle", () => {
     await app.close();
   });
 
+  describe("duplicate checkout protection", () => {
+    it.each(["pro", "enterprise"] as const)(
+      "rejects checkout for an already active %s plan before contacting a provider",
+      async (tier) => {
+        state.subscriptions = [
+          makeSubscription({
+            tier,
+            currentPeriodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+          }),
+        ];
+        const fetchMock = vi.fn();
+        vi.stubGlobal("fetch", fetchMock);
+        const app = await createApp();
+        const response = await app.inject({
+          method: "POST",
+          url: "/billing/checkout",
+          payload: { orgId: ORG_A, tier, payCurrency: "usdcbase" },
+        });
+
+        expect(response.statusCode).toBe(409);
+        expect(response.json()).toEqual({
+          error: "Selected plan is already active for this organization",
+        });
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(state.attempts).toHaveLength(1);
+        await app.close();
+      },
+    );
+  });
+
   describe("CoinPayments LTCT invoice lifecycle", () => {
     function configureCoinPayments() {
       vi.stubEnv("COINPAYMENTS_MODE", "ltct");
@@ -591,6 +621,48 @@ describe("NOWPayments subscription payment lifecycle", () => {
         payCurrency: "ltct",
         providerInvoiceId: "cp-created-invoice",
       });
+      await app.close();
+    });
+
+    it("allows same-tier checkout after the current subscription period has expired", async () => {
+      configureCoinPayments();
+      state.subscriptions = [
+        makeSubscription({
+          tier: "pro",
+          currentPeriodEnd: new Date(Date.now() - 1_000),
+        }),
+      ];
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            invoices: [
+              {
+                id: "cp-expired-renewal",
+                checkoutLink:
+                  "https://www.coinpayments.net/checkout/cp-expired-renewal",
+              },
+            ],
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        headers: { host: "netthouse-api-sandbox-preview.onrender.com" },
+        payload: {
+          orgId: ORG_A,
+          tier: "pro",
+          payCurrency: "ltct",
+          refundEmail: "buyer@example.com",
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(state.attempts.at(-1)).toMatchObject({ tier: "pro" });
       await app.close();
     });
 

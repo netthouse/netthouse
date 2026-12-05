@@ -536,6 +536,21 @@ export default async function billingRoutes(fastify: FastifyInstance) {
     if (!org)
       return reply.status(404).send({ error: "Organization not found" });
 
+    const [currentSubscription] = await db
+      .select()
+      .from(subscriptions)
+      .where(eq(subscriptions.orgId, orgId))
+      .limit(1);
+    const currentTier = getEffectiveSubscriptionTier(
+      currentSubscription?.tier,
+      currentSubscription?.currentPeriodEnd,
+    );
+    if (currentTier === tier) {
+      return reply.status(409).send({
+        error: "Selected plan is already active for this organization",
+      });
+    }
+
     const configuredProvider = process.env.BILLING_CRYPTO_PROVIDER
       ?.trim()
       .toLowerCase();

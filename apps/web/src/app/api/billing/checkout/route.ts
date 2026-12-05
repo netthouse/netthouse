@@ -57,6 +57,10 @@ export async function POST(req: Request) {
     return NextResponse.redirect(data.url, 303);
   }
 
+  if (res.status === 409) {
+    return NextResponse.redirect(new URL("/billing", req.url), 303);
+  }
+
   return NextResponse.json(
     { error: data.error ?? "Failed to create checkout session" },
     { status: res.status || 400 }

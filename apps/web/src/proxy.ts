@@ -9,6 +9,10 @@ const isPublicRoute = createRouteMatcher([
 ]);
 
 export default clerkMiddleware(async (auth, request) => {
+  if (request.nextUrl.pathname === "/favicon.ico") {
+    return NextResponse.redirect(new URL("/favicon.svg", request.url));
+  }
+
   const lang = request.nextUrl.searchParams.get("lang");
 
   if (isPublicRoute(request) && (lang === "ru" || lang === "en")) {
@@ -39,5 +43,6 @@ export const config = {
     "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
     "/(api|trpc)(.*)",
     "/__clerk/(.*)",
+    "/favicon.ico",
   ],
 };
