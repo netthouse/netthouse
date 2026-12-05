@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createCoinPaymentsSignature } from "../src/lib/coinpayments.js";
 
 const ORG_A = "11111111-1111-4111-8111-111111111111";
 const ORG_B = "22222222-2222-4222-8222-222222222222";
@@ -13,6 +14,11 @@ const INVOICE_ID = "np-invoice-123";
 const ORDER_ID = `netthouse:${ORG_A}:pro:${ATTEMPT_ID}`;
 const RENEWAL_ORDER_ID = `netthouse:${ORG_A}:enterprise:${ATTEMPT_ID_RENEWAL}`;
 const IPN_SECRET = "mock-only-ipn-secret";
+const COINPAYMENTS_CLIENT_ID = "mock-coinpayments-client";
+const COINPAYMENTS_SECRET = "mock-only-coinpayments-secret";
+const COINPAYMENTS_WEBHOOK_URL =
+  "https://netthouse-api-sandbox-preview.onrender.com/webhooks/coinpayments";
+const LIVE_WEBHOOK_URL = "https://api.netthouse.com/webhooks/coinpayments";
 
 const { state, mockRequireOwnClerkOrg } = vi.hoisted(() => ({
   state: {
@@ -367,6 +373,66 @@ async function sendWebhook(
   });
 }
 
+function makeCoinPaymentsPayload(
+  type = "invoiceCompleted",
+  overrides: Record<string, unknown> = {},
+) {
+  const states: Record<string, string> = {
+    invoicecreated: "Unpaid",
+    invoicepending: "Pending",
+    invoicepaid: "Paid",
+    invoicecompleted: "Completed",
+    invoicecancelled: "Cancelled",
+    invoicetimedout: "TimedOut",
+  };
+  return {
+    type,
+    invoice: {
+      id: "cp-invoice-1",
+      amount: { total: "29.00", currencyId: "5057" },
+      state: states[type.toLowerCase()] ?? "Completed",
+      payments: [
+        {
+          state: "Completed",
+          currency: { id: 1002 },
+          paymentSubTotalInNativeCurrency: 2900,
+          confirmedAmountInNativeCurrency: 2900,
+        },
+      ],
+      ...overrides,
+    },
+  };
+}
+
+async function sendCoinPaymentsWebhook(
+  app: FastifyInstance,
+  payload: Record<string, unknown>,
+  headers: Record<string, string> = {},
+) {
+  const rawBody = JSON.stringify(payload);
+  const timestamp = new Date().toISOString().slice(0, 19);
+  const signature = createCoinPaymentsSignature({
+    method: "POST",
+    url: COINPAYMENTS_WEBHOOK_URL,
+    clientId: COINPAYMENTS_CLIENT_ID,
+    timestamp,
+    body: rawBody,
+    clientSecret: COINPAYMENTS_SECRET,
+  });
+  return app.inject({
+    method: "POST",
+    url: "/webhooks/coinpayments",
+    headers: {
+      "content-type": "application/json",
+      "x-coinpayments-client": COINPAYMENTS_CLIENT_ID,
+      "x-coinpayments-timestamp": timestamp,
+      "x-coinpayments-signature": signature,
+      ...headers,
+    },
+    payload: rawBody,
+  });
+}
+
 function setRenewalFixture() {
   const periodEnd = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000);
   state.subscriptions = [
@@ -443,6 +509,361 @@ describe("NOWPayments subscription payment lifecycle", () => {
       status: "active",
     });
     await app.close();
+  });
+
+  describe("CoinPayments LTCT invoice lifecycle", () => {
+    function configureCoinPayments() {
+      vi.stubEnv("COINPAYMENTS_MODE", "ltct");
+      vi.stubEnv("COINPAYMENTS_CLIENT_ID", COINPAYMENTS_CLIENT_ID);
+      vi.stubEnv("COINPAYMENTS_CLIENT_SECRET", COINPAYMENTS_SECRET);
+      vi.stubEnv("COINPAYMENTS_WEBHOOK_URL", COINPAYMENTS_WEBHOOK_URL);
+      vi.stubEnv("BILLING_CRYPTO_PROVIDER", "coinpayments");
+    }
+
+    function setCoinPaymentsFixture() {
+      configureCoinPayments();
+      state.attempts = [
+        makeAttempt({
+          provider: "coinpayments",
+          providerOrderId: `netthouse:${ORG_A}:pro:${ATTEMPT_ID}`,
+          providerInvoiceId: "cp-invoice-1",
+          providerPaymentId: null,
+          payCurrency: "ltct",
+          status: "pending",
+        }),
+      ];
+      state.payments = [];
+    }
+
+    it("creates an LTCT-only invoice with the preview webhook URL", async () => {
+      configureCoinPayments();
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            invoices: [
+              {
+                id: "cp-created-invoice",
+                checkoutLink:
+                  "https://www.coinpayments.net/checkout/cp-created-invoice",
+              },
+            ],
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        headers: { host: "netthouse-api-sandbox-preview.onrender.com" },
+        payload: {
+          orgId: ORG_A,
+          tier: "pro",
+          payCurrency: "ltct",
+          refundEmail: "buyer@example.com",
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        url: "https://www.coinpayments.net/checkout/cp-created-invoice",
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const requestOptions = fetchMock.mock.calls[0]?.[1] as RequestInit;
+      const body = JSON.parse(String(requestOptions.body)) as {
+        payment: Record<string, string>;
+        webhooks: Array<{
+          notificationsUrl: string;
+          notifications: string[];
+        }>;
+      };
+      expect(body.payment).toEqual({
+        paymentCurrency: "1002",
+        refundEmail: "buyer@example.com",
+      });
+      expect(body.webhooks[0]).toMatchObject({
+        notificationsUrl: COINPAYMENTS_WEBHOOK_URL,
+        notifications: expect.arrayContaining(["invoiceCompleted"]),
+      });
+      expect(state.attempts.at(-1)).toMatchObject({
+        provider: "coinpayments",
+        payCurrency: "ltct",
+        providerInvoiceId: "cp-created-invoice",
+      });
+      await app.close();
+    });
+
+    it("records CoinPayments validation errors as a failed attempt without exposing them to the buyer", async () => {
+      configureCoinPayments();
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            title: "One or more validation errors occurred.",
+            status: 400,
+            errors: {
+              "payment.paymentCurrency": [
+                "Currency is not available for this account.",
+              ],
+            },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } },
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        headers: { host: "netthouse-api-sandbox-preview.onrender.com" },
+        payload: {
+          orgId: ORG_A,
+          tier: "pro",
+          payCurrency: "ltct",
+          refundEmail: "buyer@example.com",
+        },
+      });
+
+      expect(response.statusCode).toBe(502);
+      expect(response.json()).toEqual({
+        error: "Failed to create crypto checkout",
+      });
+      expect(state.attempts.at(-1)).toMatchObject({
+        provider: "coinpayments",
+        payCurrency: "ltct",
+        status: "failed",
+        providerInvoiceId: null,
+      });
+      expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
+      await app.close();
+    });
+
+    it("rejects CoinPayments checkout without a valid refund email before creating an attempt", async () => {
+      configureCoinPayments();
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        headers: { host: "netthouse-api-sandbox-preview.onrender.com" },
+        payload: {
+          orgId: ORG_A,
+          tier: "pro",
+          payCurrency: "ltct",
+          refundEmail: "not-an-email",
+        },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        error: "A valid refund email is required for CoinPayments checkout",
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(state.attempts).toHaveLength(1);
+      expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
+      await app.close();
+    });
+
+    it("rejects live currencies before calling CoinPayments in LTCT mode", async () => {
+      configureCoinPayments();
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        payload: { orgId: ORG_A, tier: "pro", payCurrency: "usdcbase" },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(state.attempts).toHaveLength(1);
+      await app.close();
+    });
+
+    it("refuses an LTCT-mode invoice on the production API host", async () => {
+      configureCoinPayments();
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        headers: { host: "api.netthouse.com" },
+        payload: { orgId: ORG_A, tier: "pro", payCurrency: "ltct" },
+      });
+
+      expect(response.statusCode).toBe(503);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(state.attempts).toHaveLength(1);
+      await app.close();
+    });
+
+    it("refuses production-mode invoices on the Preview API host", async () => {
+      vi.stubEnv("COINPAYMENTS_MODE", "production");
+      vi.stubEnv("COINPAYMENTS_CLIENT_ID", COINPAYMENTS_CLIENT_ID);
+      vi.stubEnv("COINPAYMENTS_CLIENT_SECRET", COINPAYMENTS_SECRET);
+      vi.stubEnv("COINPAYMENTS_WEBHOOK_URL", LIVE_WEBHOOK_URL);
+      vi.stubEnv("BILLING_CRYPTO_PROVIDER", "coinpayments");
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        headers: { host: "netthouse-api-sandbox-preview.onrender.com" },
+        payload: { orgId: ORG_A, tier: "pro", payCurrency: "usdcbase" },
+      });
+
+      expect(response.statusCode).toBe(503);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(state.attempts).toHaveLength(1);
+      await app.close();
+    });
+
+    it("does not advertise production currencies to a Preview hostname", async () => {
+      vi.stubEnv("COINPAYMENTS_MODE", "production");
+      vi.stubEnv("COINPAYMENTS_CLIENT_ID", COINPAYMENTS_CLIENT_ID);
+      vi.stubEnv("COINPAYMENTS_CLIENT_SECRET", COINPAYMENTS_SECRET);
+      vi.stubEnv("COINPAYMENTS_WEBHOOK_URL", LIVE_WEBHOOK_URL);
+      vi.stubEnv("BILLING_CRYPTO_PROVIDER", "coinpayments");
+      const app = await createApp();
+      const response = await app.inject({
+        method: "GET",
+        url: `/billing/${ORG_A}`,
+        headers: { host: "netthouse-api-sandbox-preview.onrender.com" },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json().availablePayCurrencies).toEqual([]);
+      await app.close();
+    });
+
+    it("activates only a signed completed invoice with exact USD amount and LTCT network", async () => {
+      setCoinPaymentsFixture();
+      const app = await createApp();
+      const response = await sendCoinPaymentsWebhook(
+        app,
+        makeCoinPaymentsPayload("InvoiceCompleted"),
+      );
+
+      expect(response.statusCode).toBe(200);
+      expect(state.subscriptions[0]).toMatchObject({
+        tier: "pro",
+        provider: "coinpayments",
+        providerPaymentId: "cp-invoice-1",
+        periodSourceAttemptId: ATTEMPT_ID,
+      });
+      expect(state.attempts[0]).toMatchObject({
+        provider: "coinpayments",
+        providerPaymentId: "cp-invoice-1",
+        status: "finished",
+      });
+      expect(state.payments).toHaveLength(1);
+
+      const periodEnd = state.subscriptions[0]!.currentPeriodEnd;
+      const replay = await sendCoinPaymentsWebhook(
+        app,
+        makeCoinPaymentsPayload("InvoiceCompleted"),
+      );
+      expect(replay.statusCode).toBe(200);
+      expect(state.subscriptions[0]!.currentPeriodEnd).toEqual(periodEnd);
+      expect(state.payments).toHaveLength(1);
+      await app.close();
+    });
+
+    it("rejects an invalid signature before looking up an invoice", async () => {
+      setCoinPaymentsFixture();
+      const app = await createApp();
+      const response = await sendCoinPaymentsWebhook(
+        app,
+        makeCoinPaymentsPayload(),
+        { "x-coinpayments-signature": "not-a-valid-signature" },
+      );
+
+      expect(response.statusCode).toBe(401);
+      expect(state.selectCount).toBe(0);
+      expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
+      await app.close();
+    });
+
+    it.each([
+      ["wrong USD total", { amount: { total: "28.99", currencyId: "5057" } }],
+      ["wrong fiat currency", { amount: { total: "29.00", currencyId: "840" } }],
+      ["missing USD currency ID", { amount: { total: "29.00" } }],
+      ["invoice state", { state: "Paid" }],
+      [
+        "underpayment marked completed",
+        {
+          payments: [
+            {
+              state: "Completed",
+              currency: { id: 1002 },
+              paymentSubTotalInNativeCurrency: 2900,
+              confirmedAmountInNativeCurrency: 2800,
+            },
+          ],
+        },
+      ],
+      [
+        "missing confirmed amount",
+        {
+          payments: [
+            {
+              state: "Completed",
+              currency: { id: 1002 },
+              paymentSubTotalInNativeCurrency: 2900,
+            },
+          ],
+        },
+      ],
+      [
+        "wrong payment network",
+        {
+          payments: [
+            {
+              state: "Completed",
+              currency: {
+                id: 9,
+                smartContract: { address: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t" },
+              },
+            },
+          ],
+        },
+      ],
+    ])("does not fulfill an invoice with %s", async (_label, invoiceOverride) => {
+      setCoinPaymentsFixture();
+      const app = await createApp();
+      const response = await sendCoinPaymentsWebhook(
+        app,
+        makeCoinPaymentsPayload("invoiceCompleted", invoiceOverride),
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
+      expect(state.attempts[0]).toMatchObject({
+        status: "pending",
+        providerPaymentId: null,
+      });
+      expect(state.payments).toHaveLength(0);
+      await app.close();
+    });
+
+    it("records a pending invoice event without granting the paid plan", async () => {
+      setCoinPaymentsFixture();
+      const app = await createApp();
+      const response = await sendCoinPaymentsWebhook(
+        app,
+        makeCoinPaymentsPayload("invoicePending"),
+      );
+
+      expect(response.statusCode).toBe(200);
+      expect(state.attempts[0]).toMatchObject({ status: "confirming" });
+      expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
+      expect(state.payments).toHaveLength(0);
+      await app.close();
+    });
   });
 
   it.each([0, "0", "0.000000", null, undefined])(
@@ -1099,7 +1520,7 @@ describe("NOWPayments subscription payment lifecycle", () => {
 
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({
-      error: "Selected USDC network is not available",
+      error: "Selected payment network is not available",
     });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(state.attempts).toHaveLength(1);

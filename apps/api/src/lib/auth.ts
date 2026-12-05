@@ -3,6 +3,7 @@ import type { FastifyRequest } from "fastify";
 import { db } from "@netthouse/db";
 import { organizations } from "@netthouse/db";
 import { eq } from "drizzle-orm";
+import { getClerkAuthorizedParties } from "./clerk-auth-config.js";
 
 export async function requireClerkUser(req: FastifyRequest): Promise<string> {
   const authorization = req.headers.authorization;
@@ -41,12 +42,7 @@ export async function requireClerkUser(req: FastifyRequest): Promise<string> {
   try {
     const verifiedToken = await verifyToken(token, {
       secretKey,
-      authorizedParties: [
-        "https://app.netthouse.com",
-        "https://netthouse.com",
-        "https://www.netthouse.com",
-        "http://localhost:3000",
-      ],
+      authorizedParties: getClerkAuthorizedParties(),
     });
 
     if (!verifiedToken.sub) {

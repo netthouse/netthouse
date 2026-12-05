@@ -7,6 +7,8 @@ import { getCurrentOrg } from "@/lib/org";
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
 const PAYMENT_CURRENCY_LABELS: Record<string, string> = {
+  ltct: "LTCT — Litecoin Testnet (test only)",
+  usdttrc20: "USDT — TRON (TRC20)",
   usdcbase: "USDC — Base",
   usdc: "USDC — Ethereum",
   usdcmatic: "USDC — Polygon",
@@ -141,6 +143,11 @@ export default async function BillingPage() {
       <p className="mt-2 text-xs leading-5 text-amber-800" role="note">
         {L.paymentNetworkWarning}
       </p>
+      {availablePayCurrencies.includes("ltct") && (
+        <p className="mt-2 text-xs leading-5 text-blue-800" role="note">
+          {L.ltctTestModeWarning}
+        </p>
+      )}
       {availablePayCurrencies.length === 0 && (
         <p className="mt-2 text-xs text-red-700" role="alert">
           {L.noPaymentNetworks}

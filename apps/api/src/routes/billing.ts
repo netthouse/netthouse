@@ -13,6 +13,19 @@ import {
   getEffectiveSubscriptionTier,
   isPaidSubscriptionExpired,
 } from "../lib/subscription-entitlement.js";
+import {
+  buildCoinPaymentsInvoiceBody,
+  COINPAYMENTS_USD_CURRENCY_ID,
+  getCoinPaymentsInvoiceResponseFields,
+  getCoinPaymentsProviderErrorFields,
+  getCoinPaymentsConfig,
+  getCoinPaymentsCurrencyId,
+  getCoinPaymentsPayCurrencies,
+  createCoinPaymentsRequestHeaders,
+  hasCoinPaymentsCurrency,
+  hasSufficientCoinPaymentsConfirmedAmount,
+  verifyCoinPaymentsWebhook,
+} from "../lib/coinpayments.js";
 
 const NOWPAYMENTS_PRODUCTION_API = "https://api.nowpayments.io/v1";
 const NOWPAYMENTS_SANDBOX_API = "https://api-sandbox.nowpayments.io/v1";
@@ -47,6 +60,7 @@ const TIERS = {
 } as const;
 
 type PaidTier = "pro" | "enterprise";
+type CryptoCheckoutProvider = "nowpayments" | "coinpayments";
 type NowPaymentsMode = "production" | "sandbox";
 type NowPaymentsConfig = {
   apiBaseUrl: string;
@@ -93,6 +107,29 @@ function invalidPayCurrencyError() {
   return Object.assign(
     new Error("Selected USDC network is not available"),
     { statusCode: 400 },
+  );
+}
+
+function normalizeCoinPaymentsRefundEmail(value: unknown) {
+  if (typeof value !== "string") return null;
+  const email = value.trim();
+  if (
+    email.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+  ) {
+    return null;
+  }
+  return email;
+}
+
+function normalizeHostname(value: string) {
+  return value.toLowerCase().replace(/\.$/, "");
+}
+
+function coinPaymentsHostMatches(requestHost: string, webhookUrl: string) {
+  return (
+    normalizeHostname(requestHost) ===
+    normalizeHostname(new URL(webhookUrl).hostname)
   );
 }
 
@@ -177,7 +214,23 @@ function getNowPaymentsMode(): NowPaymentsMode | null {
   return mode === "sandbox" || mode === "production" ? mode : null;
 }
 
-function getAvailablePayCurrencies() {
+function getAvailablePayCurrencies(requestHost?: string) {
+  const provider = process.env.BILLING_CRYPTO_PROVIDER?.trim().toLowerCase();
+  if (provider && provider !== "nowpayments" && provider !== "coinpayments") {
+    return [];
+  }
+  if (provider === "coinpayments") {
+    try {
+      const config = getCoinPaymentsConfig();
+      if (requestHost && !coinPaymentsHostMatches(requestHost, config.webhookUrl)) {
+        return [];
+      }
+      return [...getCoinPaymentsPayCurrencies(config.mode)];
+    } catch {
+      return [];
+    }
+  }
+
   const mode = getNowPaymentsMode();
   if (mode === "production") {
     return [...SUPPORTED_NOWPAYMENTS_PRODUCTION_CURRENCIES];
@@ -446,7 +499,7 @@ export default async function billingRoutes(fastify: FastifyInstance) {
     return {
       tier,
       commissionPercent: TIERS[tier].commissionPercent,
-      availablePayCurrencies: getAvailablePayCurrencies(),
+      availablePayCurrencies: getAvailablePayCurrencies(request.hostname),
       // Payment-attempt status is no longer exposed as entitlement status.
       status: expired
         ? "expired"
@@ -458,10 +511,16 @@ export default async function billingRoutes(fastify: FastifyInstance) {
   });
 
   fastify.post("/billing/checkout", async (request, reply) => {
-    const { orgId, tier, payCurrency } = request.body as {
+    const {
+      orgId,
+      tier,
+      payCurrency,
+      refundEmail: rawRefundEmail,
+    } = request.body as {
       orgId?: string;
       tier?: string;
       payCurrency?: unknown;
+      refundEmail?: unknown;
     };
     if (!orgId || (tier !== "pro" && tier !== "enterprise")) {
       return reply
@@ -477,9 +536,32 @@ export default async function billingRoutes(fastify: FastifyInstance) {
     if (!org)
       return reply.status(404).send({ error: "Organization not found" });
 
-    let config: NowPaymentsConfig;
+    const configuredProvider = process.env.BILLING_CRYPTO_PROVIDER
+      ?.trim()
+      .toLowerCase();
+    const provider: CryptoCheckoutProvider =
+      configuredProvider === "coinpayments" ? "coinpayments" : "nowpayments";
+    if (
+      configuredProvider &&
+      configuredProvider !== "coinpayments" &&
+      configuredProvider !== "nowpayments"
+    ) {
+      return reply.status(503).send({ error: "Crypto checkout is not configured" });
+    }
+
+    let nowPaymentsConfig: NowPaymentsConfig | null = null;
+    let coinPaymentsConfig: ReturnType<typeof getCoinPaymentsConfig> | null = null;
+    let selectedCoinPaymentsCurrency: ReturnType<typeof getCoinPaymentsCurrencyId> | null = null;
     try {
-      config = getNowPaymentsConfig(payCurrency);
+      if (provider === "coinpayments") {
+        coinPaymentsConfig = getCoinPaymentsConfig();
+        selectedCoinPaymentsCurrency = getCoinPaymentsCurrencyId(
+          coinPaymentsConfig.mode,
+          payCurrency,
+        );
+      } else {
+        nowPaymentsConfig = getNowPaymentsConfig(payCurrency);
+      }
     } catch (error) {
       if (
         error !== null &&
@@ -489,12 +571,34 @@ export default async function billingRoutes(fastify: FastifyInstance) {
       ) {
         return reply
           .status(400)
-          .send({ error: "Selected USDC network is not available" });
+          .send({ error: "Selected payment network is not available" });
       }
-      request.log.error({ error }, "NOWPayments configuration is unavailable");
+      request.log.error({ error }, "Crypto payment configuration is unavailable");
       return reply.status(503).send({
         error: "Crypto checkout is not configured for the selected environment",
       });
+    }
+    if (provider === "coinpayments") {
+      if (
+        !coinPaymentsHostMatches(
+          request.hostname,
+          coinPaymentsConfig!.webhookUrl,
+        )
+      ) {
+        return reply.status(503).send({
+          error: "CoinPayments checkout is not enabled on this API environment",
+        });
+      }
+    }
+    let coinPaymentsRefundEmail = "";
+    if (provider === "coinpayments") {
+      const refundEmail = normalizeCoinPaymentsRefundEmail(rawRefundEmail);
+      if (!refundEmail) {
+        return reply.status(400).send({
+          error: "A valid refund email is required for CoinPayments checkout",
+        });
+      }
+      coinPaymentsRefundEmail = refundEmail;
     }
     const plan = TIERS[tier as PaidTier];
     const attemptId = crypto.randomUUID();
@@ -505,36 +609,142 @@ export default async function billingRoutes(fastify: FastifyInstance) {
     await db.insert(subscriptionPaymentAttempts).values({
       id: attemptId,
       orgId,
-      provider: "nowpayments",
+      provider,
       tier,
       providerOrderId: orderId,
       providerInvoiceId: null,
       providerPaymentId: null,
       currency: "USD",
-      payCurrency: config.payCurrency,
+      payCurrency:
+        provider === "coinpayments"
+          ? selectedCoinPaymentsCurrency
+          : nowPaymentsConfig!.payCurrency,
       amount: String(plan.price),
       status: "pending",
       createdAt: now,
       updatedAt: now,
     });
 
+    if (provider === "coinpayments") {
+      const config = coinPaymentsConfig!;
+      const currency = selectedCoinPaymentsCurrency!;
+      const requestUrl = `${config.apiBaseUrl}/api/v2/merchant/invoices`;
+      const requestBody = JSON.stringify(
+        buildCoinPaymentsInvoiceBody({
+          amount: plan.price,
+          tierLabel: plan.name,
+          orderId,
+          payCurrency: currency,
+          refundEmail: coinPaymentsRefundEmail,
+          webhookUrl: config.webhookUrl,
+        }),
+      );
+
+      let response: Response;
+      try {
+        response = await fetch(requestUrl, {
+          method: "POST",
+          headers: createCoinPaymentsRequestHeaders({
+            method: "POST",
+            url: requestUrl,
+            clientId: config.clientId,
+            clientSecret: config.clientSecret,
+            body: requestBody,
+          }),
+          body: requestBody,
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch (error) {
+        request.log.error({ error, orderId }, "CoinPayments invoice request failed");
+        await db
+          .update(subscriptionPaymentAttempts)
+          .set({ status: "failed", updatedAt: new Date() })
+          .where(eq(subscriptionPaymentAttempts.id, attemptId));
+        return reply.status(502).send({ error: "Failed to create crypto checkout" });
+      }
+
+      let responseData: unknown = {};
+      try {
+        const responseText = await response.text();
+        if (responseText.trim()) {
+          try {
+            responseData = JSON.parse(responseText) as unknown;
+          } catch {
+            responseData = responseText;
+          }
+        }
+      } catch {
+        // An unreadable provider response is handled as a failed invoice attempt.
+      }
+      const invoiceResponse = getCoinPaymentsInvoiceResponseFields(responseData);
+      const invoiceId = invoiceResponse?.id;
+      const checkoutLink =
+        invoiceResponse?.checkoutLink ??
+        invoiceResponse?.checkout_url ??
+        invoiceResponse?.link ??
+        invoiceResponse?.url;
+      let safeCheckoutLink: string | null = null;
+      if (typeof checkoutLink === "string") {
+        try {
+          const parsed = new URL(checkoutLink);
+          if (
+            parsed.protocol === "https:" &&
+            (parsed.hostname === "coinpayments.net" ||
+              parsed.hostname.endsWith(".coinpayments.net"))
+          ) {
+            safeCheckoutLink = parsed.toString();
+          }
+        } catch {
+          // The response is rejected below if the provider link is malformed.
+        }
+      }
+
+      if (
+        !response.ok ||
+        (typeof invoiceId !== "string" && typeof invoiceId !== "number") ||
+        String(invoiceId).length === 0 ||
+        String(invoiceId).length > 255 ||
+        !safeCheckoutLink
+      ) {
+        request.log.error(
+          {
+            status: response.status,
+            orderId,
+            ...getCoinPaymentsProviderErrorFields(responseData),
+          },
+          "CoinPayments invoice creation failed",
+        );
+        await db
+          .update(subscriptionPaymentAttempts)
+          .set({ status: "failed", updatedAt: new Date() })
+          .where(eq(subscriptionPaymentAttempts.id, attemptId));
+        return reply.status(502).send({ error: "Failed to create crypto checkout" });
+      }
+
+      await db
+        .update(subscriptionPaymentAttempts)
+        .set({ providerInvoiceId: String(invoiceId), updatedAt: new Date() })
+        .where(eq(subscriptionPaymentAttempts.id, attemptId));
+      return { url: safeCheckoutLink };
+    }
+
     let response: Response;
     try {
-      response = await fetch(`${config.apiBaseUrl}/invoice`, {
+      response = await fetch(`${nowPaymentsConfig!.apiBaseUrl}/invoice`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-api-key": config.apiKey,
+          "x-api-key": nowPaymentsConfig!.apiKey,
         },
         body: JSON.stringify({
           price_amount: plan.price,
           price_currency: "usd",
-          pay_currency: config.payCurrency,
+          pay_currency: nowPaymentsConfig!.payCurrency,
           order_id: orderId,
           order_description: `Netthouse ${plan.name} monthly plan for ${org.name}`,
-          ipn_callback_url: config.ipnCallbackUrl,
-          success_url: `${config.webBaseUrl}/billing?success=true`,
-          cancel_url: `${config.webBaseUrl}/billing?canceled=true`,
+          ipn_callback_url: nowPaymentsConfig!.ipnCallbackUrl,
+          success_url: `${nowPaymentsConfig!.webBaseUrl}/billing?success=true`,
+          cancel_url: `${nowPaymentsConfig!.webBaseUrl}/billing?canceled=true`,
         }),
       });
     } catch (error) {
@@ -906,5 +1116,333 @@ export default async function billingRoutes(fastify: FastifyInstance) {
       return reply.status(outcome.statusCode).send({ error: outcome.error });
     }
     return outcome;
+  });
+
+  // Isolate the raw-body parser to this webhook subtree; NOWPayments and the
+  // rest of the API continue using Fastify's normal JSON parser.
+  await fastify.register(async (coinPaymentsWebhookScope) => {
+    coinPaymentsWebhookScope.removeContentTypeParser("application/json");
+    coinPaymentsWebhookScope.addContentTypeParser(
+      "application/json",
+      { parseAs: "buffer" },
+      (_request, body, done) => done(null, body),
+    );
+
+    coinPaymentsWebhookScope.post(
+      "/webhooks/coinpayments",
+      async (request, reply) => {
+        const rawBody = request.body;
+        if (!Buffer.isBuffer(rawBody) || rawBody.length === 0) {
+          return reply.status(400).send({ error: "Invalid invoice payload" });
+        }
+
+        let config: ReturnType<typeof getCoinPaymentsConfig>;
+        try {
+          config = getCoinPaymentsConfig();
+        } catch (error) {
+          request.log.error(
+            { error: error instanceof Error ? error.message : "unknown" },
+            "CoinPayments webhook configuration is unavailable",
+          );
+          return reply
+            .status(503)
+            .send({ error: "CoinPayments webhook is not configured" });
+        }
+
+        if (
+          !verifyCoinPaymentsWebhook({
+            rawBody,
+            headers: request.headers,
+            method: request.method,
+            // Use the configured canonical public URL, not proxy headers which
+            // a caller could supply, when reconstructing the signed message.
+            url: config.webhookUrl,
+            clientId: config.clientId,
+            clientSecret: config.clientSecret,
+          })
+        ) {
+          return reply.status(401).send({ error: "Invalid webhook signature" });
+        }
+
+        let payload: Record<string, unknown>;
+        try {
+          const parsed: unknown = JSON.parse(rawBody.toString("utf8"));
+          if (
+            parsed === null ||
+            typeof parsed !== "object" ||
+            Array.isArray(parsed)
+          ) {
+            throw new Error("not-an-object");
+          }
+          payload = parsed as Record<string, unknown>;
+        } catch {
+          return reply.status(400).send({ error: "Invalid invoice payload" });
+        }
+
+        const eventType =
+          typeof payload.type === "string"
+            ? payload.type.trim().toLowerCase()
+            : "";
+        const eventStatuses: Record<string, PaymentStatus> = {
+          invoicecreated: "waiting",
+          invoicepending: "confirming",
+          invoicepaid: "confirmed",
+          invoicecompleted: "finished",
+          invoicecancelled: "failed",
+          invoicetimedout: "expired",
+        };
+        const eventInvoiceStates: Record<string, string> = {
+          invoicecreated: "unpaid",
+          invoicepending: "pending",
+          invoicepaid: "paid",
+          invoicecompleted: "completed",
+          invoicecancelled: "cancelled",
+          invoicetimedout: "timedout",
+        };
+        const status = eventStatuses[eventType];
+        const invoiceValue = payload.invoice;
+        if (
+          !status ||
+          invoiceValue === null ||
+          typeof invoiceValue !== "object" ||
+          Array.isArray(invoiceValue)
+        ) {
+          // Ignore unrelated signed notification types without fulfilling them.
+          return status
+            ? reply.status(400).send({ error: "Invalid invoice payload" })
+            : { received: true };
+        }
+
+        const invoice = invoiceValue as Record<string, unknown>;
+        const invoiceState =
+          typeof invoice.state === "string"
+            ? invoice.state.trim().toLowerCase()
+            : "";
+        if (invoiceState !== eventInvoiceStates[eventType]) {
+          return reply
+            .status(400)
+            .send({ error: "Invoice state does not match webhook event" });
+        }
+        const invoiceId =
+          typeof invoice.id === "string" || typeof invoice.id === "number"
+            ? String(invoice.id).trim()
+            : "";
+        if (!invoiceId || invoiceId.length > 255) {
+          return reply.status(400).send({ error: "Invalid invoice payload" });
+        }
+
+        const outcome = await db.transaction<WebhookOutcome>(async (tx) => {
+          const findAttempt = () =>
+            tx
+              .select()
+              .from(subscriptionPaymentAttempts)
+              .where(
+                and(
+                  eq(subscriptionPaymentAttempts.provider, "coinpayments"),
+                  eq(subscriptionPaymentAttempts.providerInvoiceId, invoiceId),
+                ),
+              )
+              .limit(1);
+
+          const [initialAttempt] = await findAttempt();
+          if (!initialAttempt) {
+            return { error: "Subscription invoice not found", statusCode: 404 };
+          }
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtext(${initialAttempt.orgId})::bigint)`,
+          );
+          const [attempt] = await findAttempt();
+          if (!attempt || attempt.orgId !== initialAttempt.orgId) {
+            return { error: "Subscription invoice not found", statusCode: 404 };
+          }
+
+          let expectedPayCurrency: ReturnType<typeof getCoinPaymentsCurrencyId>;
+          try {
+            expectedPayCurrency = getCoinPaymentsCurrencyId(
+              config.mode,
+              attempt.payCurrency,
+            );
+          } catch {
+            return {
+              error: "Invoice payment currency does not match the configured mode",
+              statusCode: 400,
+            };
+          }
+
+          if (status === "finished") {
+            const amountValue = invoice.amount;
+            const amount =
+              amountValue &&
+              typeof amountValue === "object" &&
+              !Array.isArray(amountValue)
+                ? (amountValue as Record<string, unknown>)
+                : null;
+            const receivedAmount = parseDecimalMicros(amount?.total);
+            const expectedAmount = parseDecimalMicros(attempt.amount);
+            if (
+              !amount ||
+              receivedAmount === null ||
+              expectedAmount === null ||
+              receivedAmount !== expectedAmount ||
+              String(amount.currencyId) !== COINPAYMENTS_USD_CURRENCY_ID ||
+              !hasCoinPaymentsCurrency(invoice, expectedPayCurrency, "completed") ||
+              !hasSufficientCoinPaymentsConfirmedAmount(
+                invoice,
+                expectedPayCurrency,
+              )
+            ) {
+              return {
+                error: "Completed invoice amount or payment network does not match the order",
+                statusCode: 400,
+              };
+            }
+          }
+
+          const [existingPayment] = await tx
+            .select()
+            .from(subscriptionPaymentAttemptPayments)
+            .where(
+              and(
+                eq(subscriptionPaymentAttemptPayments.provider, "coinpayments"),
+                eq(subscriptionPaymentAttemptPayments.providerPaymentId, invoiceId),
+              ),
+            )
+            .limit(1);
+          if (existingPayment && existingPayment.attemptId !== attempt.id) {
+            return {
+              error: "Invoice ID is already linked to another order",
+              statusCode: 409,
+            };
+          }
+
+          const nextAttemptStatus = mergePaymentStatus(attempt.status, status);
+          const now = new Date();
+          const [sub] = await tx
+            .select()
+            .from(subscriptions)
+            .where(eq(subscriptions.orgId, attempt.orgId))
+            .limit(1);
+          const activatesAttempt =
+            status === "finished" &&
+            nextAttemptStatus === "finished" &&
+            attempt.status !== "finished" &&
+            attempt.status !== "refunded";
+
+          if (status === "finished") {
+            if (existingPayment) {
+              await tx
+                .update(subscriptionPaymentAttemptPayments)
+                .set({ status: "finished", updatedAt: now })
+                .where(
+                  eq(subscriptionPaymentAttemptPayments.id, existingPayment.id),
+                );
+            } else {
+              const [insertedPayment] = await tx
+                .insert(subscriptionPaymentAttemptPayments)
+                .values({
+                  attemptId: attempt.id,
+                  provider: "coinpayments",
+                  providerPaymentId: invoiceId,
+                  parentPaymentId: null,
+                  status: "finished",
+                  createdAt: now,
+                  updatedAt: now,
+                })
+                .onConflictDoNothing()
+                .returning();
+              if (!insertedPayment) {
+                const [paymentOwner] = await tx
+                  .select()
+                  .from(subscriptionPaymentAttemptPayments)
+                  .where(
+                    and(
+                      eq(subscriptionPaymentAttemptPayments.provider, "coinpayments"),
+                      eq(
+                        subscriptionPaymentAttemptPayments.providerPaymentId,
+                        invoiceId,
+                      ),
+                    ),
+                  )
+                  .limit(1);
+                if (!paymentOwner || paymentOwner.attemptId !== attempt.id) {
+                  return {
+                    error: "Invoice ID is already linked to another order",
+                    statusCode: 409,
+                  };
+                }
+                await tx
+                  .update(subscriptionPaymentAttemptPayments)
+                  .set({ status: "finished", updatedAt: now })
+                  .where(
+                    eq(
+                      subscriptionPaymentAttemptPayments.id,
+                      paymentOwner.id,
+                    ),
+                  );
+              }
+            }
+          }
+
+          const attemptUpdate: Record<string, unknown> = {};
+          if (nextAttemptStatus !== attempt.status) {
+            attemptUpdate.status = nextAttemptStatus;
+          }
+          if (status === "finished" && !attempt.providerPaymentId) {
+            attemptUpdate.providerPaymentId = invoiceId;
+          }
+          if (Object.keys(attemptUpdate).length > 0) {
+            attemptUpdate.updatedAt = now;
+            await tx
+              .update(subscriptionPaymentAttempts)
+              .set(attemptUpdate)
+              .where(eq(subscriptionPaymentAttempts.id, attempt.id));
+          }
+
+          if (activatesAttempt) {
+            const oldPeriodEnd = sub?.currentPeriodEnd ?? null;
+            const periodBase =
+              oldPeriodEnd && oldPeriodEnd.getTime() > now.getTime()
+                ? oldPeriodEnd
+                : now;
+            const subscriptionValues = {
+              tier: attempt.tier,
+              provider: "coinpayments",
+              providerPaymentId: invoiceId,
+              providerOrderId: attempt.providerOrderId,
+              currency: attempt.currency,
+              amount: attempt.amount,
+              status: "active",
+              currentPeriodEnd: new Date(periodBase.getTime() + PERIOD_MS),
+              periodSourceAttemptId: attempt.id,
+              updatedAt: now,
+            };
+            if (sub) {
+              await tx
+                .update(subscriptions)
+                .set(subscriptionValues)
+                .where(
+                  and(
+                    eq(subscriptions.id, sub.id),
+                    eq(subscriptions.orgId, attempt.orgId),
+                  ),
+                );
+            } else {
+              await tx.insert(subscriptions).values({
+                orgId: attempt.orgId,
+                ...subscriptionValues,
+                createdAt: now,
+              });
+            }
+          }
+
+          return { received: true };
+        });
+
+        if ("error" in outcome) {
+          return reply.status(outcome.statusCode).send({ error: outcome.error });
+        }
+        return outcome;
+      },
+    );
   });
 }
