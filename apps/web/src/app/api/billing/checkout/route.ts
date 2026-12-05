@@ -54,7 +54,7 @@ export async function POST(req: Request) {
   const data = await res.json();
 
   if (data.url) {
-    return NextResponse.redirect(data.url);
+    return NextResponse.redirect(data.url, 303);
   }
 
   return NextResponse.json(
