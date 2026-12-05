@@ -557,7 +557,12 @@ describe("NOWPayments subscription payment lifecycle", () => {
         method: "POST",
         url: "/billing/checkout",
         headers: { host: "netthouse-api-sandbox-preview.onrender.com" },
-        payload: { orgId: ORG_A, tier: "pro", payCurrency: "ltct" },
+        payload: {
+          orgId: ORG_A,
+          tier: "pro",
+          payCurrency: "ltct",
+          refundEmail: "buyer@example.com",
+        },
       });
 
       expect(response.statusCode).toBe(200);
@@ -573,7 +578,10 @@ describe("NOWPayments subscription payment lifecycle", () => {
           notifications: string[];
         }>;
       };
-      expect(body.payment).toEqual({ paymentCurrency: "1002" });
+      expect(body.payment).toEqual({
+        paymentCurrency: "1002",
+        refundEmail: "buyer@example.com",
+      });
       expect(body.webhooks[0]).toMatchObject({
         notificationsUrl: COINPAYMENTS_WEBHOOK_URL,
         notifications: expect.arrayContaining(["invoiceCompleted"]),
@@ -608,7 +616,12 @@ describe("NOWPayments subscription payment lifecycle", () => {
         method: "POST",
         url: "/billing/checkout",
         headers: { host: "netthouse-api-sandbox-preview.onrender.com" },
-        payload: { orgId: ORG_A, tier: "pro", payCurrency: "ltct" },
+        payload: {
+          orgId: ORG_A,
+          tier: "pro",
+          payCurrency: "ltct",
+          refundEmail: "buyer@example.com",
+        },
       });
 
       expect(response.statusCode).toBe(502);
@@ -621,6 +634,33 @@ describe("NOWPayments subscription payment lifecycle", () => {
         status: "failed",
         providerInvoiceId: null,
       });
+      expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
+      await app.close();
+    });
+
+    it("rejects CoinPayments checkout without a valid refund email before creating an attempt", async () => {
+      configureCoinPayments();
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const app = await createApp();
+      const response = await app.inject({
+        method: "POST",
+        url: "/billing/checkout",
+        headers: { host: "netthouse-api-sandbox-preview.onrender.com" },
+        payload: {
+          orgId: ORG_A,
+          tier: "pro",
+          payCurrency: "ltct",
+          refundEmail: "not-an-email",
+        },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        error: "A valid refund email is required for CoinPayments checkout",
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(state.attempts).toHaveLength(1);
       expect(state.subscriptions[0]).toMatchObject({ tier: "free" });
       await app.close();
     });

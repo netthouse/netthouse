@@ -120,6 +120,7 @@ export function buildCoinPaymentsInvoiceBody(input: {
   tierLabel: string;
   orderId: string;
   payCurrency: CoinPaymentsPayCurrency;
+  refundEmail: string;
   webhookUrl: string;
 }) {
   const amount = input.amount.toFixed(2);
@@ -140,6 +141,7 @@ export function buildCoinPaymentsInvoiceBody(input: {
     // Fix the network in the hosted checkout; LTCT mode cannot silently offer a live coin.
     payment: {
       paymentCurrency: COINPAYMENTS_CURRENCY_IDS[input.payCurrency],
+      refundEmail: input.refundEmail,
     },
     webhooks: [
       {

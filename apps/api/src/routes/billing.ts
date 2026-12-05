@@ -110,6 +110,18 @@ function invalidPayCurrencyError() {
   );
 }
 
+function normalizeCoinPaymentsRefundEmail(value: unknown) {
+  if (typeof value !== "string") return null;
+  const email = value.trim();
+  if (
+    email.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+  ) {
+    return null;
+  }
+  return email;
+}
+
 function normalizeHostname(value: string) {
   return value.toLowerCase().replace(/\.$/, "");
 }
@@ -499,10 +511,16 @@ export default async function billingRoutes(fastify: FastifyInstance) {
   });
 
   fastify.post("/billing/checkout", async (request, reply) => {
-    const { orgId, tier, payCurrency } = request.body as {
+    const {
+      orgId,
+      tier,
+      payCurrency,
+      refundEmail: rawRefundEmail,
+    } = request.body as {
       orgId?: string;
       tier?: string;
       payCurrency?: unknown;
+      refundEmail?: unknown;
     };
     if (!orgId || (tier !== "pro" && tier !== "enterprise")) {
       return reply
@@ -572,6 +590,16 @@ export default async function billingRoutes(fastify: FastifyInstance) {
         });
       }
     }
+    let coinPaymentsRefundEmail = "";
+    if (provider === "coinpayments") {
+      const refundEmail = normalizeCoinPaymentsRefundEmail(rawRefundEmail);
+      if (!refundEmail) {
+        return reply.status(400).send({
+          error: "A valid refund email is required for CoinPayments checkout",
+        });
+      }
+      coinPaymentsRefundEmail = refundEmail;
+    }
     const plan = TIERS[tier as PaidTier];
     const attemptId = crypto.randomUUID();
     const orderId = `netthouse:${orgId}:${tier}:${crypto.randomUUID()}`;
@@ -607,6 +635,7 @@ export default async function billingRoutes(fastify: FastifyInstance) {
           tierLabel: plan.name,
           orderId,
           payCurrency: currency,
+          refundEmail: coinPaymentsRefundEmail,
           webhookUrl: config.webhookUrl,
         }),
       );

@@ -71,10 +71,14 @@ describe("CoinPayments config and currency boundaries", () => {
       tierLabel: "Pro",
       orderId: "netthouse:org:pro:attempt",
       payCurrency: "ltct",
+      refundEmail: "buyer@example.com",
       webhookUrl: PREVIEW_WEBHOOK_URL,
     });
     expect(body.currency).toBe("5057");
-    expect(body.payment).toEqual({ paymentCurrency: "1002" });
+    expect(body.payment).toEqual({
+      paymentCurrency: "1002",
+      refundEmail: "buyer@example.com",
+    });
     expect(body.amount.total).toBe("29.00");
     expect(body.items[0]?.customId).toBe("netthouse:org:pro:attempt");
     expect(body.webhooks[0]?.notificationsUrl).toBe(PREVIEW_WEBHOOK_URL);

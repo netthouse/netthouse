@@ -1,4 +1,4 @@
-import { auth } from "@clerk/nextjs/server";
+import { auth, currentUser } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
@@ -12,6 +12,11 @@ export async function POST(req: Request) {
       { status: 401 }
     );
   }
+
+  const clerkUser = await currentUser();
+  const refundEmail =
+    clerkUser?.primaryEmailAddress?.emailAddress?.trim() ||
+    clerkUser?.emailAddresses[0]?.emailAddress?.trim();
 
   const formData = await req.formData();
   const orgId = formData.get("orgId");
@@ -42,6 +47,7 @@ export async function POST(req: Request) {
       orgId,
       tier,
       ...(typeof payCurrency === "string" ? { payCurrency } : {}),
+      ...(refundEmail ? { refundEmail } : {}),
     }),
   });
 
