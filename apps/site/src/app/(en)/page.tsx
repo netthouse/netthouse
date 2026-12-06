@@ -52,7 +52,7 @@ export default function HomePage() {
           </p>
           <div className="mt-10 flex gap-4 justify-center flex-wrap">
             <a
-              href="https://app.netthouse.com"
+              href="https://app.netthouse.com/sign-in?lang=en"
               className="px-6 py-3 bg-slate-900 text-white rounded-lg font-medium hover:bg-slate-800 shadow-sm"
             >
               Open dashboard →
@@ -71,13 +71,13 @@ export default function HomePage() {
           <div className="max-w-6xl mx-auto px-6">
             <h2 className="text-3xl font-bold text-center mb-4">How it works</h2>
             <p className="text-center text-slate-600 max-w-2xl mx-auto mb-16">
-              Four steps from sign-up to cleared payments. No SDKs, no integrations — just HTTP.
+              Explore account setup, ledger activity, and clearing workflows. Hosted x402 settlement is currently unavailable.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
               <Step num="1" title="Create an org" text="One workspace per team. Isolated data, scoped keys." />
               <Step num="2" title="Issue API keys" text="Admin, write, read, transact — granular permissions out of the box." />
-              <Step num="3" title="Agents transact" text="Balanced ledger entries via REST or x402 headers on any HTTP call." />
-              <Step num="4" title="Net out" text="Opposing flows auto-clear. Pay only the difference." />
+              <Step num="3" title="Review agent activity" text="Explore ledger entries through REST. Hosted x402 settlement is currently unavailable." />
+              <Step num="4" title="Review netting" text="Review proposed netting of opposing ledger flows before applying it." />
             </div>
           </div>
         </section>
@@ -143,7 +143,7 @@ export default function HomePage() {
               />
               <UseCase
                 title="Cost attribution"
-                text="See exactly how much each agent, task, or project spent. Roll up by org, agent, or account — ready for the finance team."
+                text="Explore ledger reporting by organization, agent, or account, and assess whether the preview fits your workflow."
               />
             </div>
           </div>
@@ -154,7 +154,7 @@ export default function HomePage() {
           <div className="max-w-6xl mx-auto px-6">
             <h2 className="text-3xl font-bold text-center mb-4">Simple pricing</h2>
             <p className="text-center text-slate-600 max-w-2xl mx-auto mb-16">
-              Free while you build. Pay when you scale.
+              Plans are shown for preview planning. x402 transaction commissions are not active while hosted settlement is unavailable.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-6xl mx-auto">
               <Price
@@ -190,7 +190,7 @@ export default function HomePage() {
               Review the current x402 status in the docs before attempting a payment. No live x402 settlement is available right now.
             </p>
             <a
-              href="https://app.netthouse.com"
+              href="https://app.netthouse.com/sign-in?lang=en"
               className="inline-block px-8 py-3 bg-slate-900 text-white rounded-lg font-medium hover:bg-slate-800"
             >
               Create your organization →
@@ -227,7 +227,7 @@ export default function HomePage() {
   title="Resources"
   links={[
     { label: "GitHub", href: "https://github.com/netthouse" },
-    { label: "Dashboard", href: "https://app.netthouse.com" },
+    { label: "Dashboard", href: "https://app.netthouse.com/sign-in?lang=en" },
   ]}
 />
 <FooterCol

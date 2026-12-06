@@ -34,7 +34,7 @@ export default function DocsPage() {
               Docs
             </Link>
             <a
-              href="https://app.netthouse.com"
+              href="https://app.netthouse.com/sign-in?lang=en"
               className="text-slate-600 hover:text-slate-900"
             >
               Sign in
@@ -48,7 +48,7 @@ export default function DocsPage() {
           <nav className="space-y-2 text-sm sticky top-24">
             <a href="#introduction" className="block text-slate-600 hover:text-slate-900">Introduction</a>
             <a href="#quickstart" className="block text-slate-600 hover:text-slate-900">Quickstart</a>
-            <a href="#typescript" className="block text-slate-600 hover:text-slate-900">TypeScript SDK</a>
+            <a href="#typescript" className="block text-slate-600 hover:text-slate-900">TypeScript status check</a>
             <a href="#python" className="block text-slate-600 hover:text-slate-900">Python</a>
             <a href="#curl" className="block text-slate-600 hover:text-slate-900">curl (under the hood)</a>
             <a href="#x402" className="block text-slate-600 hover:text-slate-900">x402 protocol</a>
@@ -76,220 +76,105 @@ export default function DocsPage() {
           </section>
 
           <section id="quickstart">
-            <h2 className="text-2xl font-bold">SDK integration example (not a live payment)</h2>
+            <h2 className="text-2xl font-bold">Read-only status checks</h2>
             <p className="mt-4 text-slate-600">
-              This sample illustrates the client integration pattern only. The hosted x402 payment
-              endpoint is currently unavailable, so it will not complete a payment.
+              These examples make GET requests only. They do not need a wallet, create a signature,
+              or send X-PAYMENT. Hosted x402 settlement is unavailable; Production currently returns HTTP 503.
             </p>
 
             <div className="mt-6 space-y-6">
               <div>
-                <h3 className="text-lg font-semibold">1. Install the SDK</h3>
-                <Code lang="bash">{`npm install @netthouse/sdk`}</Code>
-                <p className="mt-2 text-sm text-slate-500">
-                  Or from GitHub: <code className="px-2 py-1 bg-slate-100 rounded text-xs">npm install github:netthouse/sdk-typescript</code>
-                </p>
+                <h3 className="text-lg font-semibold">1. Check the public catalog</h3>
+                <Code lang="typescript">{`const response = await fetch("${API}/discover");
+console.log("HTTP status:", response.status);
+console.log(await response.json());
+// Current Production status: 503 X402_MAINNET_SETTLEMENT_DISABLED`}</Code>
               </div>
 
               <div>
-                <h3 className="text-lg font-semibold">2. Create a dedicated test wallet</h3>
-                <Code lang="typescript">{`import { generatePrivateKey } from "viem/accounts";
-const privateKey = generatePrivateKey(); // 0x...`}</Code>
+                <h3 className="text-lg font-semibold">2. Check an x402 resource without paying</h3>
+                <Code lang="typescript">{`const response = await fetch("${API}/premium/data");
+console.log("HTTP status:", response.status); // Currently: 503`}</Code>
                 <p className="mt-2 text-sm text-slate-500">
-                  Never use a funded wallet with this sample. Base mainnet settlement is disabled, and a safe hosted testnet recipient is not currently configured.
-                </p>
-              </div>
-
-              <div>
-                <h3 className="text-lg font-semibold">3. Pay and consume</h3>
-                <Code lang="typescript">{`import { createX402Client } from "@netthouse/sdk";
-
-const client = createX402Client({ privateKey });
-const result = await client.fetch("${API}/premium/data");
-
-if (result.response.ok) {
-  const data = await result.response.json();
-  console.log(data); // Premium market insights...
-  console.log("Paid:", result.paid); // true
-}`}</Code>
-                <p className="mt-2 text-sm text-slate-500">
-                  SDK automatically handles 402 → signs EIP-3009 → retries with X-PAYMENT.
+                  Do not replace this native GET with a payment-capable SDK call while hosted settlement is unavailable.
                 </p>
               </div>
             </div>
           </section>
 
           <section id="typescript">
-            <h2 className="text-2xl font-bold">TypeScript SDK</h2>
+            <h2 className="text-2xl font-bold">TypeScript: read-only status check</h2>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              Full example: discover available resources, select one, pay, and consume.
+              Use native fetch for a read-only status check. Do not call <code>client.fetch()</code> while hosted settlement is unavailable; a payment-capable client may sign and submit X-PAYMENT.
             </p>
 
-            <Code lang="typescript">{`import { createX402Client } from "@netthouse/sdk";
+            <Code lang="typescript">{`const response = await fetch("${API}/discover");
+const body = await response.json();
 
-const API_URL = "https://api.netthouse.com";
-const client = createX402Client({
-  privateKey: process.env.BUYER_PRIVATE_KEY as \`0x\${string}\`,
-});
-
-// 1. Discover what's available
-const catalog = await client.discover(API_URL);
-console.log("Found resources:", catalog.length);
-// → Found resources: 4
-// → • /premium/data — 0.10 USDC on base-sepolia
-// → • /market-data — 0.05 USDC on base-sepolia
-// → • /agent-news — 0.10 USDC on base-sepolia
-// → • /fx-rates — 0.25 USDC on base-sepolia
-
-
-// 2. Select a resource (first one with USDC on Base Sepolia)
-const target = catalog.find(i =>
-  i.accepts.some(r => r.network === "base-sepolia" && r.asset)
-);
-const url = \`\${API_URL}\${target.resource}\`;
-
-// 3. Fetch with auto-payment
-const result = await client.fetch(url);
-
-if (result.response.ok) {
-  const data = await result.response.json();
-  console.log("✓ Status:", result.response.status);
-  console.log("✓ Paid:", result.paid);
-  console.log("✓ Data:", data);
-  // → { data: "Premium market insights...", txHash: "0x..." }
-}`}</Code>
-
-            <div className="mt-6 p-4 bg-slate-50 border border-slate-200 rounded-lg">
-              <h4 className="font-semibold text-sm mb-2">API Reference</h4>
-              <ul className="space-y-2 text-sm text-slate-600">
-                <li><code className="px-2 py-1 bg-white rounded text-xs">client.discover(baseUrl)</code> → <code>DiscoveredResource[]</code></li>
-                <li><code className="px-2 py-1 bg-white rounded text-xs">client.fetch(url, init?)</code> → <code>{`{ response: Response, paid: boolean, paymentHeader?: string }`}</code></li>
-                <li><code className="px-2 py-1 bg-white rounded text-xs">client.address</code> → <code>0x${`{string}`}</code></li>
-              </ul>
-            </div>
+console.log("HTTP status:", response.status);
+console.log(body);
+// Current Production status: 503 X402_MAINNET_SETTLEMENT_DISABLED`}</Code>
           </section>
 
           <section id="python">
             <h2 className="text-2xl font-bold">Python</h2>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              No official Python SDK yet, but x402 is HTTP-native. Here's how to do it with <code>requests</code> and <code>web3.py</code>:
+              Use <code>requests</code> only for read-only checks. This example does not use a wallet,
+              create a signature, or send X-PAYMENT.
             </p>
 
             <Code lang="python">{`import requests
-from web3 import Web3
-from eth_account import Account
 
-# Setup
-API_URL = "https://api.netthouse.com"
-PRIVATE_KEY = "0x..."  # Your buyer wallet
-w3 = Web3(Web3.HTTPProvider("https://sepolia.base.org"))
-account = Account.from_key(PRIVATE_KEY)
-
-# 1. First request → get 402 with requirements
-resp = requests.get(f"{API_URL}/premium/data")
-assert resp.status_code == 402
-
-requirements = resp.json()["requirements"]
-# → { scheme: "exact", network: "base-sepolia", payTo: "0x...", maxAmountRequired: "100000", ... }
-
-# 2. Sign EIP-3009 authorization (off-chain signature for USDC transfer)
-# This is the complex part — use x402-python SDK when available
-# For now, use the TypeScript SDK or raw web3.py signing
-
-# 3. Retry with X-PAYMENT header
-payment_header = "<signed_payload>"  # From step 2
-resp = requests.get(
-    f"{API_URL}/premium/data",
-    headers={"X-PAYMENT": payment_header}
-)
-
-if resp.status_code == 200:
-    data = resp.json()
-    print("✓ Paid and received:", data)
-    # → { data: "Premium market insights...", txHash: "0x..." }`}</Code>
+response = requests.get("${API}/discover", timeout=10)
+print("HTTP status:", response.status_code)
+print(response.json())
+# Current Production status: 503 X402_MAINNET_SETTLEMENT_DISABLED`}</Code>
 
             <div className="mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg">
               <p className="text-sm text-amber-900">
-                <b>Note:</b> EIP-3009 signing is non-trivial. We're building an official Python SDK.
-                For now, use the TypeScript SDK or see the <a href="#curl" className="underline">curl example</a> for the raw protocol.
+                <b>Note:</b> Do not add private keys, EIP-3009 signing, or X-PAYMENT headers to this status check.
+                The hosted settlement flow is currently unavailable.
               </p>
             </div>
           </section>
 
           <section id="curl">
-            <h2 className="text-2xl font-bold">curl (under the hood)</h2>
+            <h2 className="text-2xl font-bold">curl: read-only status checks</h2>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              See how x402 works at the HTTP level. Four requests, one payment.
+              These commands only send GET requests. The x402 payment flow below is described conceptually; do not sign a payload or send X-PAYMENT.
             </p>
 
             <div className="mt-6 space-y-6">
               <div>
-                <h3 className="text-lg font-semibold">1. Discover available resources</h3>
-                <Code>{`curl ${API}/discover
+                <h3 className="text-lg font-semibold">1. Check the current Production catalog</h3>
+                <Code>{`curl -i ${API}/discover
 
-# Response:
-{
-  "x402Version": 1,
-  "items": [
-    {
-      "resource": "/premium/data",
-      "type": "http",
-      "accepts": [
-        {
-          "scheme": "exact",
-          "network": "base-sepolia",
-          "payTo": "0x9CeceD626E30b60AaFDe7DFa65b6B4BD4c674a64",
-          "maxAmountRequired": "100000",
-          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
-        }
-      ]
-    }
-  ]
-}`}</Code>
+# Current response:
+HTTP/2 503
+{"error":"Base mainnet x402 settlement is temporarily disabled until spend limits and an emergency stop are enforced.","code":"X402_MAINNET_SETTLEMENT_DISABLED"}`}</Code>
               </div>
 
               <div>
-                <h3 className="text-lg font-semibold">2. Request the resource → get 402</h3>
+                <h3 className="text-lg font-semibold">2. What an HTTP 402 response means (conceptual)</h3>
+                <Code>{`# Concept only — this does not make a request:
+# A configured x402 resource can respond with HTTP 402
+# and machine-readable payment requirements.
+# Production currently returns HTTP 503 instead.`}</Code>
+              </div>
+
+              <div>
+                <h3 className="text-lg font-semibold">3. Payment signing is unavailable (do not execute)</h3>
+                <Code>{`# Do not create an EIP-3009 signature for this hosted demo.
+# Settlement is disabled and the Preview recipient is not configured.
+# Do not create or send an X-PAYMENT header.`}</Code>
+              </div>
+
+              <div>
+                <h3 className="text-lg font-semibold">4. Check the resource status without payment</h3>
                 <Code>{`curl -i ${API}/premium/data
 
-# Response:
-HTTP/1.1 402 Payment Required
-x-payment-requirements: {"scheme":"exact","network":"base-sepolia",...}
-
-{
-  "error": "Payment required",
-  "requirements": { ... }
-}`}</Code>
-              </div>
-
-              <div>
-                <h3 className="text-lg font-semibold">3. Sign EIP-3009 and build X-PAYMENT header</h3>
-                <Code>{`# This is the complex part — use SDK or x402 library
-# The header contains:
-# - authorization: EIP-712 signed transfer authorization
-# - signature: ECDSA signature from buyer wallet
-# - network, scheme, payTo, etc.
-
-PAYMENT_HEADER="<base64-encoded-payment-payload>"`}</Code>
-              </div>
-
-              <div>
-                <h3 className="text-lg font-semibold">4. Retry with X-PAYMENT → get 200</h3>
-                <Code>{`curl -H "X-PAYMENT: $PAYMENT_HEADER" ${API}/premium/data
-
-# Response:
-HTTP/1.1 200 OK
-
-{
-  "data": "Premium market insights: AI agent payments grew 340% in 2026",
-  "pricePaid": "0.10 USDC",
-  "txHash": "<sepolia-transaction-hash>",
-  "network": "base-sepolia",
-  "paidAt": "2026-10-19T09:32:39.220Z"
-}`}</Code>
-                <p className="mt-2 text-sm text-slate-500">
-                  Check a Base Sepolia transaction on <a href="https://sepolia.basescan.org" className="text-blue-600 hover:underline" target="_blank">Sepolia Basescan</a>.
-                </p>
+# Current Production response: HTTP 503
+# X402_MAINNET_SETTLEMENT_DISABLED`}</Code>
               </div>
             </div>
           </section>
@@ -299,6 +184,11 @@ HTTP/1.1 200 OK
             <p className="mt-4 text-slate-600 leading-relaxed">
               x402 turns HTTP 402 «Payment Required» into a machine-readable payment protocol. Flow:
             </p>
+            <div className="mt-4 p-4 bg-amber-50 border border-amber-300 rounded-lg">
+              <p className="text-sm text-amber-950">
+                This is a general protocol description, not an operational Netthouse payment guide. Hosted x402 settlement is unavailable; do not sign or submit a payment.
+              </p>
+            </div>
             <ol className="mt-4 list-decimal list-inside space-y-2 text-slate-600">
               <li><b>Discover:</b> Agent calls <code>GET /discover</code> to see available resources and prices.</li>
               <li><b>Request:</b> Agent calls a paid resource → server responds <b>402</b> with requirements (amount, currency, recipient).</li>
@@ -322,6 +212,9 @@ HTTP/1.1 200 OK
 
           <section id="api">
             <h2 className="text-2xl font-bold">API reference</h2>
+            <p className="mt-4 p-4 bg-amber-50 border border-amber-300 rounded-lg text-sm text-amber-950">
+              x402 endpoints and sample prices below are reference information only. Production currently returns HTTP 503 for x402 resources; the hosted payment flow is unavailable.
+            </p>
             <div className="mt-6 overflow-hidden border border-slate-200 rounded-lg">
               <table className="min-w-full text-sm">
                 <thead className="bg-slate-50">
@@ -361,7 +254,7 @@ HTTP/1.1 200 OK
           <section id="live">
             <h2 className="text-2xl font-bold">Service status</h2>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              As of December 5, 2026, the Production API returns HTTP 503 for x402 resources because Base mainnet settlement is disabled. Preview advertises Base Sepolia, but its current recipient address is zero. Do not submit a payment payload on either endpoint.
+              The Production API currently returns HTTP 503 for x402 resources because Base mainnet settlement is disabled. Preview advertises Base Sepolia, but its current recipient address is zero. Do not submit a payment payload on either endpoint.
             </p>
             <Code>{`curl ${API}/discover | jq`}</Code>
             <p className="mt-4 text-slate-600">
@@ -375,7 +268,7 @@ HTTP/1.1 200 OK
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Currency</h4>
-                <p className="text-sm text-slate-600">USDC test token: 0x036C...CF7e</p>
+                <p className="text-sm text-slate-600">No hosted test-token payment flow is currently available</p>
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Example price</h4>
@@ -397,7 +290,7 @@ HTTP/1.1 200 OK
               </p>
               <div className="flex gap-4">
                 <a
-                  href="https://app.netthouse.com"
+                  href="https://app.netthouse.com/sign-in?lang=en"
                   className="px-6 py-3 bg-white text-slate-900 rounded-lg font-medium hover:bg-slate-100"
                 >
                   Open dashboard →

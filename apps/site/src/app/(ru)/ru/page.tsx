@@ -37,9 +37,9 @@ export default function HomePageRU() {
 
       <main>
         <section className="max-w-6xl mx-auto px-6 py-24 text-center">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-100 text-xs font-medium text-slate-700 mb-6">
-            <span className="w-2 h-2 rounded-full bg-green-500"></span>
-            Работает на netthouse.com
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-100 text-xs font-medium text-amber-900 mb-6">
+            <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+            Предварительная версия · x402-платежи сейчас недоступны
           </div>
           <h1 className="text-5xl md:text-6xl font-bold tracking-tight max-w-4xl mx-auto leading-tight">
             Платёжная инфраструктура
@@ -47,11 +47,11 @@ export default function HomePageRU() {
             <span className="text-slate-400">для AI-агентов</span>
           </h1>
           <p className="mt-8 text-xl text-slate-600 max-w-2xl mx-auto leading-relaxed">
-            Двойная запись, HTTP-native платежи (x402) и автоматический клиринг. Ваши агенты платят, получают и сводят остатки — вы не переводите ни цента.
+            Изучите реестр двойной записи и сценарии интеграции x402 по HTTP для AI-агентов. Проведение x402-платежей через Netthouse сейчас недоступно; перед попыткой оплаты проверьте статус в документации.
           </p>
           <div className="mt-10 flex gap-4 justify-center flex-wrap">
             <a
-              href="https://app.netthouse.com"
+              href="https://app.netthouse.com/sign-in?lang=ru"
               className="px-6 py-3 bg-slate-900 text-white rounded-lg font-medium hover:bg-slate-800 shadow-sm"
             >
               Открыть дашборд →
@@ -69,13 +69,13 @@ export default function HomePageRU() {
           <div className="max-w-6xl mx-auto px-6">
             <h2 className="text-3xl font-bold text-center mb-4">Как это работает</h2>
             <p className="text-center text-slate-600 max-w-2xl mx-auto mb-16">
-              Четыре шага от регистрации до проведённых платежей. Без SDK, без интеграций — только HTTP.
+              Изучите работу организаций, реестра и клиринга в developer preview. Hosted x402 settlement сейчас недоступен.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-8">
               <Step num="1" title="Создайте организацию" text="Одно рабочее пространство на команду. Изолированные данные, ограниченные ключи." />
               <Step num="2" title="Выпустите API-ключи" text="Admin, write, read, transact — гранулярные права из коробки." />
-              <Step num="3" title="Агенты совершают транзакции" text="Сбалансированные проводки через REST или x402-заголовки на любом HTTP-вызове." />
-              <Step num="4" title="Сведите остатки" text="Встречные потоки автоматически клирятся. Платите только разницу." />
+              <Step num="3" title="Изучите операции" text="Просматривайте записи реестра через REST. Hosted x402 settlement сейчас недоступен." />
+              <Step num="4" title="Проверьте клиринг" text="Просматривайте предложения по взаимозачёту встречных потоков перед применением." />
             </div>
           </div>
         </section>
@@ -87,17 +87,17 @@ export default function HomePageRU() {
               <Feature
                 emoji="📒"
                 title="Двойная запись"
-                description="Каждая транзакция сбалансирована. Деньги не создаются и не уничтожаются — только перемещаются между счетами. Готово к аудиту с первого дня."
+                description="Модель двойной записи фиксирует сбалансированные перемещения между счетами и помогает проверять историю операций."
               />
               <Feature
                 emoji="⚡"
                 title="x402 HTTP-платежи"
-                description="Агенты платят за HTTP-запросы за один round-trip. Без сессий, без токенов, без счетов. Просто 402 и заголовок X-PAYMENT."
+                description="Изучите схему HTTP 402 и заголовок X-PAYMENT. Проведение платежей через hosted Netthouse settlement сейчас недоступно; не отправляйте X-PAYMENT."
               />
               <Feature
                 emoji="⚖️"
                 title="Автоматический клиринг"
-                description="Встречные потоки между счетами сводятся. Экономия 30–70% на валовых переводах без таблиц."
+                description="Просматривайте встречные потоки и предложения по взаимозачёту в реестре; проверяйте их перед применением."
               />
               <Feature
                 emoji="🔑"
@@ -122,24 +122,24 @@ export default function HomePageRU() {
           <div className="max-w-6xl mx-auto px-6">
             <h2 className="text-3xl font-bold text-center mb-4">Применение</h2>
             <p className="text-center text-slate-400 max-w-2xl mx-auto mb-16">
-              Где Netthouse окупается в первую неделю.
+              Примеры процессов для оценки в developer preview.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <UseCase
                 title="Шлюзы для AI-агентов"
-                text="Берите плату с LLM-провайдеров, API-инструментов и источников данных за каждый вызов. Агенты рассчитываются в реальном времени — без предоплаты, без сверки."
+                text="Изучите сценарий тарификации по запросам к LLM, API-инструментам и источникам данных. Проведение x402-платежей через Netthouse пока недоступно."
               />
               <UseCase
                 title="MCP-серверы"
-                text="Монетизируйте свой Model Context Protocol сервер. Клиенты платят через x402, вы ведёте чистый реестр и сводите остатки в конце месяца."
+                text="Оцените, как требования HTTP 402 могут применяться в MCP-сервере; hosted x402 settlement сейчас недоступен."
               />
               <UseCase
                 title="Маркетплейсы агент-агент"
-                text="Позвольте агентам покупать услуги друг у друга. Netthouse клирирует двусторонние потоки, так что движется только чистая сумма."
+                text="Моделируйте двусторонние потоки услуг в реестре и изучайте взаимозачёт. Живое проведение x402-платежей недоступно."
               />
               <UseCase
                 title="Атрибуция затрат"
-                text="Видите точно сколько потратил каждый агент, задача или проект. Сворачивайте по организации, агенту или счёту — готово для финотдела."
+                text="Просматривайте записи по организации, агенту или счёту и оцените, подходит ли отчётность вашему процессу."
               />
             </div>
           </div>
@@ -149,7 +149,7 @@ export default function HomePageRU() {
           <div className="max-w-6xl mx-auto px-6">
             <h2 className="text-3xl font-bold text-center mb-4">Простые тарифы</h2>
             <p className="text-center text-slate-600 max-w-2xl mx-auto mb-16">
-              Бесплатно пока вы разрабатываете. Платите когда масштабируетесь.
+              Тарифы приведены для оценки preview. Комиссии x402 не взимаются, пока hosted settlement недоступен.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-6xl mx-auto">
               <Price
@@ -179,15 +179,15 @@ export default function HomePageRU() {
 
         <section className="py-24 bg-slate-50 border-t border-slate-200">
           <div className="max-w-3xl mx-auto px-6 text-center">
-            <h2 className="text-3xl font-bold mb-4">Начните за 5 минут</h2>
+            <h2 className="text-3xl font-bold mb-4">Изучите developer preview</h2>
             <p className="text-slate-600 mb-8">
-              Без карты. Без звонка менеджеру. Зарегистрируйтесь, создайте организацию и проведите первую транзакцию.
+              Войдите, чтобы посмотреть доступные функции кабинета. Hosted x402 settlement сейчас недоступен; перед любыми платежами проверьте актуальный статус.
             </p>
             <a
-              href="https://app.netthouse.com"
+              href="https://app.netthouse.com/sign-in?lang=ru"
               className="inline-block px-8 py-3 bg-slate-900 text-white rounded-lg font-medium hover:bg-slate-800"
             >
-              Создать организацию →
+              Войти в кабинет →
             </a>
           </div>
         </section>
@@ -220,7 +220,7 @@ export default function HomePageRU() {
   title="Ресурсы"
   links={[
     { label: "GitHub", href: "https://github.com/netthouse" },
-    { label: "Дашборд", href: "https://app.netthouse.com" },
+    { label: "Дашборд", href: "https://app.netthouse.com/sign-in?lang=ru" },
   ]}
 />
 <FooterCol
