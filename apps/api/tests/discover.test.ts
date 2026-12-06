@@ -68,6 +68,17 @@ describe("GET /discover", () => {
     expect(body.x402Version).toBe(1);
     expect(Array.isArray(body.items)).toBe(true);
     expect(body.items.length).toBeGreaterThan(0);
+    expect(
+      body.items.map(({ resource, accepts }) => ({
+        resource,
+        amount: accepts[0]?.maxAmountRequired,
+      }))
+    ).toEqual([
+      { resource: "/premium/data", amount: "100000" },
+      { resource: "/market-data", amount: "50000" },
+      { resource: "/agent-news", amount: "100000" },
+      { resource: "/fx-rates", amount: "250000" },
+    ]);
     expect(body.pagination).toMatchObject({
       offset: 0,
       total: body.items.length,

@@ -6,6 +6,7 @@ import {
   getLegacyX402DisabledResponse,
   isLegacyX402SettlementEnabled,
 } from "../lib/x402-settlement-guard.js";
+import { getX402Network } from "../lib/x402-config.js";
 
 // TODO: вынести в таблицу resources
 const CATALOG: { resource: string; config: X402Config; orgId: string }[] = [
@@ -33,7 +34,7 @@ const CATALOG: { resource: string; config: X402Config; orgId: string }[] = [
 
 export default async function discoverRoutes(fastify: FastifyInstance) {
   fastify.get("/discover", async (_request, reply) => {
-    const network = process.env.X402_NETWORK ?? "base-sepolia";
+    const network = getX402Network();
     if (!isLegacyX402SettlementEnabled(network)) {
       return reply.status(503).send(getLegacyX402DisabledResponse(network));
     }

@@ -1,12 +1,12 @@
-/**
- * The legacy facilitator has no enforced durable spend caps or emergency stop.
- * Keep Base Sepolia as the only enabled settlement network until those controls
- * are wired into every production settlement path and verified with integration tests.
- */
-const LEGACY_SETTLEMENT_NETWORKS = new Set(["base-sepolia"]);
+import { isIsolatedBaseSepoliaConfigured } from "./x402-config.js";
 
+/**
+ * The legacy facilitator has no durable spend caps or emergency stop.
+ * It may run only on Base Sepolia with explicit, isolated test credentials.
+ * Base mainnet settlement remains disabled.
+ */
 export function isLegacyX402SettlementEnabled(network: string): boolean {
-  return LEGACY_SETTLEMENT_NETWORKS.has(network);
+  return network === "base-sepolia" && isIsolatedBaseSepoliaConfigured();
 }
 
 export function getLegacyX402DisabledResponse(network: string) {
@@ -15,6 +15,14 @@ export function getLegacyX402DisabledResponse(network: string) {
       error:
         "Base mainnet x402 settlement is temporarily disabled until spend limits and an emergency stop are enforced.",
       code: "X402_MAINNET_SETTLEMENT_DISABLED",
+    } as const;
+  }
+
+  if (network === "base-sepolia") {
+    return {
+      error:
+        "Base Sepolia x402 settlement is disabled until explicit test-only credentials are configured.",
+      code: "X402_TESTNET_SETTLEMENT_DISABLED",
     } as const;
   }
 

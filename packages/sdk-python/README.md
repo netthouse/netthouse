@@ -12,7 +12,7 @@ Python client for the \[x402 payment protocol](https://www.x402.org). Handles th
 
 No accounts. No API keys. No invoices. Just a wallet and a request.
 
-> **Network status:** Netthouse's legacy hosted x402 path allows Base Sepolia only when the API is configured with `X402_NETWORK=base-sepolia`. Base mainnet settlement is temporarily disabled until spend limits and an emergency stop are enforced. The SDK itself can still be used with compatible third-party x402 servers.
+> **Network status:** Netthouse hosted x402 settlement is disabled by default. A private test environment may be enabled only on Base Sepolia with `X402_NETWORK=base-sepolia`, `X402_TESTNET_SETTLEMENT_ENABLED=true`, and separate test-only seller/facilitator credentials. Base mainnet settlement remains disabled until spend limits and an emergency stop are enforced. The SDK can still be used with compatible third-party x402 servers.
 
 \## Install
 

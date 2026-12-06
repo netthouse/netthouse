@@ -32,4 +32,34 @@ describe("GET /premium/requirements network guard", () => {
       vi.resetModules();
     }
   });
+
+  it("returns isolated Base Sepolia requirements", async () => {
+    vi.stubEnv("X402_NETWORK", "base-sepolia");
+    vi.resetModules();
+
+    const app = Fastify();
+    try {
+      const { default: premiumRoutes } = await import(
+        "../src/routes/premium.js"
+      );
+      await app.register(premiumRoutes);
+
+      const response = await app.inject({
+        method: "GET",
+        url: "/premium/requirements",
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        network: "base-sepolia",
+        payTo: process.env.X402_TEST_SELLER_ADDRESS,
+        asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+        amount: "100000",
+      });
+    } finally {
+      await app.close();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
 });
