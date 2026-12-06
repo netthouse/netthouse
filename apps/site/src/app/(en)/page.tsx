@@ -41,7 +41,7 @@ export default function HomePage() {
             Developer preview · x402 settlement currently unavailable
           </div>
           <h1 className="text-5xl md:text-6xl font-bold tracking-tight max-w-4xl mx-auto leading-tight">
-            Payment infrastructure
+            Payments infrastructure
             <br />
             <span className="text-slate-400">for AI agents</span>
           </h1>
