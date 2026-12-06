@@ -38,7 +38,7 @@ export default function DocsPageRU() {
               <a href="/ru/docs" className="px-2 py-1 bg-slate-900 text-white rounded">RU</a>
             </div>
             <a
-              href="https://app.netthouse.com"
+              href="https://app.netthouse.com/sign-in?lang=ru"
               className="text-slate-600 hover:text-slate-900"
             >
               Войти
@@ -52,12 +52,12 @@ export default function DocsPageRU() {
           <nav className="space-y-2 text-sm sticky top-24">
             <a href="#introduction" className="block text-slate-600 hover:text-slate-900">Введение</a>
             <a href="#quickstart" className="block text-slate-600 hover:text-slate-900">Быстрый старт</a>
-            <a href="#typescript" className="block text-slate-600 hover:text-slate-900">TypeScript SDK</a>
+            <a href="#typescript" className="block text-slate-600 hover:text-slate-900">TypeScript: статус</a>
             <a href="#python" className="block text-slate-600 hover:text-slate-900">Python</a>
             <a href="#curl" className="block text-slate-600 hover:text-slate-900">curl (под капотом)</a>
             <a href="#x402" className="block text-slate-600 hover:text-slate-900">Протокол x402</a>
             <a href="#api" className="block text-slate-600 hover:text-slate-900">API reference</a>
-            <a href="#live" className="block text-slate-600 hover:text-slate-900">Живой каталог</a>
+            <a href="#live" className="block text-slate-600 hover:text-slate-900">Статус x402</a>
           </nav>
         </aside>
 
@@ -65,22 +65,24 @@ export default function DocsPageRU() {
           <section id="introduction">
             <h1 className="text-3xl font-bold">Введение</h1>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              Netthouse — платёжная инфраструктура для AI-агентов. Она даёт вам HTTP-native
-              платежи (x402), реестр двойной записи и автоматический клиринг встречных денежных
-              потоков — чтобы агенты могли платить за ресурсы без счетов, сессий и ручных переводов.
+              Netthouse — developer preview для платёжных сценариев AI-агентов. Здесь описаны
+              HTTP-native схемы x402 и инструменты реестра двойной записи. Проведение x402-платежей
+              через hosted Netthouse settlement сейчас недоступно.
             </p>
-            <div className="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
-              <p className="text-sm text-blue-900">
-                <b>Новое:</b> x402-платежи теперь работают. Ваши агенты могут платить за API-вызовы в USDC
-                одним HTTP-заголовком — без аккаунтов, без регистрации, без KYC.
+            <div className="mt-6 p-4 bg-amber-50 border border-amber-300 rounded-lg">
+              <p className="text-sm text-amber-950">
+                <b>Текущий статус:</b> Production API возвращает HTTP 503 для x402-ресурсов. В Preview
+                сейчас нет корректного адреса получателя. Не подписывайте платежи и не отправляйте
+                заголовок X-PAYMENT для hosted demo.
               </p>
             </div>
           </section>
 
           <section id="quickstart">
-            <h2 className="text-2xl font-bold">Быстрый старт (3 шага)</h2>
+            <h2 className="text-2xl font-bold">Пример интеграции (не живой платёж)</h2>
             <p className="mt-4 text-slate-600">
-              Заплатите за премиум API-вызов в 3 строки кода. Без создания аккаунта, без OAuth, без счетов.
+              Примеры ниже описывают интеграционный сценарий. Hosted x402 settlement сейчас недоступен;
+              не запускайте код, который подписывает или отправляет платёж.
             </p>
 
             <div className="mt-6 space-y-6">
@@ -93,72 +95,39 @@ export default function DocsPageRU() {
               </div>
 
               <div>
-                <h3 className="text-lg font-semibold">2. Создайте кошелёк</h3>
-                <Code lang="typescript">{`import { generatePrivateKey } from "viem/accounts";
-const privateKey = generatePrivateKey(); // 0x...`}</Code>
+                <h3 className="text-lg font-semibold">2. Проверьте каталог (только GET)</h3>
+                <Code lang="typescript">{`const response = await fetch("${API}/discover");
+console.log("HTTP status:", response.status); // Сейчас: 503`}</Code>
                 <p className="mt-2 text-sm text-slate-500">
-                  Используйте только тестовый USDC в Base Sepolia; API должен быть настроен с X402_NETWORK=base-sepolia. Settlement Netthouse в Base mainnet временно отключён до внедрения лимитов расходов и аварийного выключателя.
+                  Это read-only запрос без кошелька и оплаты. Production отвечает 503, а Preview не имеет корректного получателя. Не создавайте и не пополняйте кошелёк для hosted demo.
                 </p>
               </div>
 
               <div>
-                <h3 className="text-lg font-semibold">3. Платите и получайте</h3>
-                <Code lang="typescript">{`import { createX402Client } from "@netthouse/sdk";
-
-const client = createX402Client({ privateKey });
-const result = await client.fetch("${API}/premium/data");
-
-if (result.response.ok) {
-  const data = await result.response.json();
-  console.log(data); // Premium market insights...
-  console.log("Paid:", result.paid); // true
-}`}</Code>
+                <h3 className="text-lg font-semibold">3. Оплата сейчас недоступна</h3>
+                <Code lang="typescript">{`const response = await fetch("${API}/premium/data");
+console.log("HTTP status:", response.status); // Сейчас: 503`}</Code>
                 <p className="mt-2 text-sm text-slate-500">
-                  SDK автоматически обрабатывает 402 → подписывает EIP-3009 → повторяет запрос с X-PAYMENT.
+                  Это read-only GET без кошелька и подписи. Не заменяйте его на платёжный вызов, пока hosted settlement недоступен.
                 </p>
               </div>
             </div>
           </section>
 
           <section id="typescript">
-            <h2 className="text-2xl font-bold">TypeScript SDK</h2>
+            <h2 className="text-2xl font-bold">TypeScript: read-only проверка статуса</h2>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              Полный пример: обнаружение доступных ресурсов, выбор одного, оплата и потребление.
+              Пример показывает интеграционную схему, но не является рабочим платежом. SDK-метод
+              <code> client.fetch()</code> может автоматически подписать и отправить X-PAYMENT.
+              Не запускайте его, пока hosted settlement недоступен.
             </p>
 
-            <Code lang="typescript">{`import { createX402Client } from "@netthouse/sdk";
+            <Code lang="typescript">{`const response = await fetch("${API}/discover");
+const body = await response.json();
 
-const API_URL = "https://api.netthouse.com";
-const client = createX402Client({
-  privateKey: process.env.BUYER_PRIVATE_KEY as \`0x\${string}\`,
-});
-
-// 1. Узнаём что доступно
-const catalog = await client.discover(API_URL);
-console.log("Найдено ресурсов:", catalog.length);
-// → Найдено ресурсов: 4
-// → • /premium/data — 0.10 USDC в сети base-sepolia
-// → • /market-data — 0.05 USDC в сети base-sepolia
-// → • /agent-news — 0.10 USDC в сети base-sepolia
-// → • /fx-rates — 0.25 USDC в сети base-sepolia
-
-
-// 2. Выбираем ресурс (первый с USDC в Base Sepolia)
-const target = catalog.find(i =>
-  i.accepts.some(r => r.network === "base-sepolia" && r.asset)
-);
-const url = \`\${API_URL}\${target.resource}\`;
-
-// 3. Запрос с автоматической оплатой
-const result = await client.fetch(url);
-
-if (result.response.ok) {
-  const data = await result.response.json();
-  console.log("✓ Статус:", result.response.status);
-  console.log("✓ Оплачено:", result.paid);
-  console.log("✓ Данные:", data);
-  // → { data: "Premium market insights...", txHash: "0x..." }
-}`}</Code>
+console.log("HTTP status:", response.status);
+console.log(body);
+// Текущий Production-статус: 503 X402_MAINNET_SETTLEMENT_DISABLED`}</Code>
 
             <div className="mt-6 p-4 bg-slate-50 border border-slate-200 rounded-lg">
               <h4 className="font-semibold text-sm mb-2">API Reference</h4>
@@ -173,87 +142,47 @@ if (result.response.ok) {
           <section id="python">
             <h2 className="text-2xl font-bold">Python</h2>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              Официального Python SDK ещё нет, но x402 работает через HTTP. Вот как сделать это через <code>requests</code> и <code>web3.py</code>:
+              Официального Python SDK ещё нет. x402 — HTTP-протокол, но hosted settlement Netthouse
+              сейчас недоступен. Не используйте примеры для подписи или отправки платежей.
             </p>
 
             <Code lang="python">{`import requests
-from web3 import Web3
-from eth_account import Account
 
-# Настройка
-API_URL = "https://api.netthouse.com"
-PRIVATE_KEY = "0x..."  # Ваш кошелёк покупателя
-w3 = Web3(Web3.HTTPProvider("https://sepolia.base.org"))
-account = Account.from_key(PRIVATE_KEY)
-
-# 1. Первый запрос → получаем 402 с требованиями
-resp = requests.get(f"{API_URL}/premium/data")
-assert resp.status_code == 402
-
-requirements = resp.json()["requirements"]
-# → { scheme: "exact", network: "base-sepolia", payTo: "0x...", maxAmountRequired: "100000", ... }
-
-# 2. Подписываем авторизацию EIP-3009 (офф-чейн подпись для перевода USDC)
-# Это сложная часть — используйте x402-python SDK когда он появится
-# А пока используйте TypeScript SDK или прямое подписание через web3.py
-
-# 3. Повторяем запрос с заголовком X-PAYMENT
-payment_header = "<signed_payload>"  # Из шага 2
-resp = requests.get(
-    f"{API_URL}/premium/data",
-    headers={"X-PAYMENT": payment_header}
-)
-
-if resp.status_code == 200:
-    data = resp.json()
-    print("✓ Оплачено и получено:", data)
-    # → { data: "Premium market insights...", txHash: "0x..." }`}</Code>
+response = requests.get("${API}/discover", timeout=10)
+print(response.status_code)
+print(response.json())
+# Сейчас Production возвращает 503 X402_MAINNET_SETTLEMENT_DISABLED
+# Read-only GET: без кошелька, подписи и X-PAYMENT.`}</Code>
 
             <div className="mt-6 p-4 bg-amber-50 border border-amber-200 rounded-lg">
               <p className="text-sm text-amber-900">
-                <b>Примечание:</b> Подписание EIP-3009 нетривиально. Мы разрабатываем официальный Python SDK.
-                А пока используйте TypeScript SDK или смотрите <a href="#curl" className="underline">пример с curl</a> для сырого протокола.
+                <b>Примечание:</b> Не вводите private key и не формируйте EIP-3009-подпись для hosted demo.
+                Текущий статус можно проверить <a href="#curl" className="underline">read-only запросом с curl</a>.
               </p>
             </div>
           </section>
 
           <section id="curl">
-            <h2 className="text-2xl font-bold">curl (под капотом)</h2>
+            <h2 className="text-2xl font-bold">curl: проверка статуса без оплаты</h2>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              Посмотрите как работает x402 на уровне HTTP. Четыре запроса, один платёж.
+              Эти GET-запросы только читают статус. Они не требуют кошелька, не подписывают платёж
+              и не отправляют X-PAYMENT.
             </p>
 
             <div className="mt-6 space-y-6">
               <div>
-                <h3 className="text-lg font-semibold">1. Обнаружение доступных ресурсов</h3>
+                <h3 className="text-lg font-semibold">1. Проверка каталога Production</h3>
                 <Code>{`curl ${API}/discover
 
-# Ответ:
-{
-  "x402Version": 1,
-  "items": [
-    {
-      "resource": "/premium/data",
-      "type": "http",
-      "accepts": [
-        {
-          "scheme": "exact",
-          "network": "base-sepolia",
-          "payTo": "0x9CeceD626E30b60AaFDe7DFa65b6B4BD4c674a64",
-          "maxAmountRequired": "100000",
-          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
-        }
-      ]
-    }
-  ]
-}`}</Code>
+HTTP/2 503
+{"error":"Base mainnet x402 settlement is temporarily disabled until spend limits and an emergency stop are enforced.","code":"X402_MAINNET_SETTLEMENT_DISABLED"}`}</Code>
               </div>
 
               <div>
-                <h3 className="text-lg font-semibold">2. Запрос ресурса → получаем 402</h3>
+                <h3 className="text-lg font-semibold">2. Пример 402 после включения сервиса (не текущий ответ)</h3>
                 <Code>{`curl -i ${API}/premium/data
 
-# Ответ:
+# Иллюстрация протокола; Production сейчас возвращает 503, а не 402.
 HTTP/1.1 402 Payment Required
 x-payment-requirements: {"scheme":"exact","network":"base-sepolia",...}
 
@@ -264,33 +193,18 @@ x-payment-requirements: {"scheme":"exact","network":"base-sepolia",...}
               </div>
 
               <div>
-                <h3 className="text-lg font-semibold">3. Подписываем EIP-3009 и собираем заголовок X-PAYMENT</h3>
-                <Code>{`# Это сложная часть — используйте SDK или x402 библиотеку
-# Заголовок содержит:
-# - authorization: EIP-712 подписанная авторизация перевода
-# - signature: ECDSA подпись от кошелька покупателя
-# - network, scheme, payTo и т.д.
-
-PAYMENT_HEADER="<base64-encoded-payment-payload>"`}</Code>
+                <h3 className="text-lg font-semibold">3. Шаг подписи — только описание протокола</h3>
+                <Code>{`# Не выполняйте шаг подписи для hosted demo.
+# Settlement отключён, а Preview-получатель не настроен.
+# Не создавайте EIP-3009-подпись и не формируйте X-PAYMENT.`}</Code>
               </div>
 
               <div>
-                <h3 className="text-lg font-semibold">4. Повторяем с X-PAYMENT → получаем 200</h3>
-                <Code>{`curl -H "X-PAYMENT: $PAYMENT_HEADER" ${API}/premium/data
+                <h3 className="text-lg font-semibold">4. Проверка статуса ресурса без оплаты</h3>
+                <Code>{`# Не отправляйте X-PAYMENT.
+curl -i ${API}/premium/data
 
-# Ответ:
-HTTP/1.1 200 OK
-
-{
-  "data": "Premium market insights: AI agent payments grew 340% in 2026",
-  "pricePaid": "0.10 USDC",
-  "txHash": "<sepolia-transaction-hash>",
-  "network": "base-sepolia",
-  "paidAt": "2026-10-19T09:32:39.220Z"
-}`}</Code>
-                <p className="mt-2 text-sm text-slate-500">
-                  Проверьте транзакцию Base Sepolia на <a href="https://sepolia.basescan.org" className="text-blue-600 hover:underline" target="_blank">Sepolia Basescan</a>.
-                </p>
+# Текущий ответ Production: HTTP 503 X402_MAINNET_SETTLEMENT_DISABLED`}</Code>
               </div>
             </div>
           </section>
@@ -300,6 +214,12 @@ HTTP/1.1 200 OK
             <p className="mt-4 text-slate-600 leading-relaxed">
               x402 превращает HTTP 402 «Payment Required» в машиночитаемый платёжный протокол. Поток:
             </p>
+            <div className="mt-4 p-4 bg-amber-50 border border-amber-300 rounded-lg">
+              <p className="text-sm text-amber-950">
+                Это описание протокола в общем виде, а не работающая инструкция для Netthouse. Hosted
+                x402 settlement сейчас недоступен; не подписывайте и не отправляйте платёж.
+              </p>
+            </div>
             <ol className="mt-4 list-decimal list-inside space-y-2 text-slate-600">
               <li><b>Обнаружение:</b> Агент вызывает <code>GET /discover</code> чтобы увидеть доступные ресурсы и цены.</li>
               <li><b>Запрос:</b> Агент вызывает платный ресурс → сервер отвечает <b>402</b> с требованиями (сумма, валюта, получатель).</li>
@@ -323,6 +243,10 @@ HTTP/1.1 200 OK
 
           <section id="api">
             <h2 className="text-2xl font-bold">API reference</h2>
+            <p className="mt-4 p-4 bg-amber-50 border border-amber-300 rounded-lg text-sm text-amber-950">
+              x402-ресурсы перечислены как справочная схема и сейчас недоступны: Production API возвращает 503.
+              Приведённые цены не означают, что платёж можно провести.
+            </p>
             <div className="mt-6 overflow-hidden border border-slate-200 rounded-lg">
               <table className="min-w-full text-sm">
                 <thead className="bg-slate-50">
@@ -360,33 +284,36 @@ HTTP/1.1 200 OK
           </section>
 
           <section id="live">
-            <h2 className="text-2xl font-bold">Живой каталог</h2>
+            <h2 className="text-2xl font-bold">Текущий статус x402</h2>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              Hosted x402 работает только в Base Sepolia при настройке X402_NETWORK=base-sepolia; иначе API вернёт 503. Settlement в Base mainnet отключён:
+              Production API сейчас возвращает HTTP 503 для x402-ресурсов: settlement в Base mainnet отключён.
+              Preview заявляет Base Sepolia, но текущий адрес получателя не настроен корректно. Не отправляйте
+              платёж ни в Production, ни в Preview.
             </p>
             <Code>{`curl ${API}/discover | jq`}</Code>
             <p className="mt-4 text-slate-600">
-              Используйте тестовый USDC в Base Sepolia после соответствующей настройки API. Settlement в Base mainnet временно отключён до внедрения лимитов расходов и аварийного выключателя. Тестовые транзакции можно посмотреть на
- <a href="https://sepolia.basescan.org" className="text-blue-600 hover:underline" target="_blank">Sepolia Basescan</a>.
+              Примерные суммы и адреса из старых фрагментов документации не являются действующими реквизитами.
+              Не используйте реальные средства и не подписывайте тестовый payload, пока не появится отдельная
+              проверенная инструкция.
             </p>
 
             <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Сеть</h4>
-                <p className="text-sm text-slate-600">Только Base Sepolia (нужна настройка API)</p>
+                <p className="text-sm text-slate-600">Production: отключено; Preview: получатель не настроен</p>
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Валюта</h4>
-                <p className="text-sm text-slate-600">Тестовый USDC: 0x036C...CF7e</p>
+                <p className="text-sm text-slate-600">Тестовые токены не отправлять</p>
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Пример цены</h4>
-                <p className="text-sm text-slate-600">0.05–0.25 USDC за API-вызов</p>
+                <p className="text-sm text-slate-600">Справочные значения; сейчас не оплачиваются</p>
 
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Расчёт</h4>
-                <p className="text-sm text-slate-600">~3 секунды (время блока Base)</p>
+                <p className="text-sm text-slate-600">Недоступен</p>
               </div>
             </div>
           </section>
@@ -395,11 +322,12 @@ HTTP/1.1 200 OK
             <div className="p-6 bg-slate-900 text-white rounded-lg">
               <h3 className="text-xl font-bold mb-2">Готовы создавать?</h3>
               <p className="text-slate-300 mb-4">
-                Создайте организацию, выпустите API-ключ и начните принимать x402-платежи от AI-агентов.
+                Изучите доступные функции developer preview. Не отправляйте X-PAYMENT и не подписывайте
+                платежи, пока статус x402 не будет обновлён.
               </p>
               <div className="flex gap-4">
                 <a
-                  href="https://app.netthouse.com"
+                  href="https://app.netthouse.com/sign-in?lang=ru"
                   className="px-6 py-3 bg-white text-slate-900 rounded-lg font-medium hover:bg-slate-100"
                 >
                   Открыть дашборд →
