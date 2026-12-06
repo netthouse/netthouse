@@ -11,26 +11,26 @@ const SITE_URLS = {
 const COPY = {
   home: {
     en: {
-      title: "Netthouse | x402 Payments for AI Agents",
+      title: "Netthouse | x402 Developer Preview for AI Agents",
       description:
-        "Explore HTTP-native x402 payments on Base Sepolia testnet, double-entry ledger and clearing for AI-agent API workflows.",
+        "Explore HTTP 402 integration patterns and ledger tools for AI-agent workflows. Hosted x402 settlement is currently unavailable.",
     },
     ru: {
-      title: "Netthouse — x402-платежи для AI-агентов",
+      title: "Netthouse — x402 developer preview для AI-агентов",
       description:
-        "Платёжная инфраструктура для HTTP x402: тестовые платежи USDC в Base Sepolia, двойная запись и клиринг для API-вызовов AI-агентов.",
+        "Примеры интеграции HTTP 402 и инструменты учёта для AI-агентов. Hosted x402 settlement сейчас недоступен.",
     },
   },
   docs: {
     en: {
-      title: "Netthouse Docs | x402 API Payments",
+      title: "Netthouse Docs | x402 Integration Preview",
       description:
-        "Integrate with Netthouse APIs using HTTP x402 payments on Base Sepolia testnet. Explore resource discovery and TypeScript examples.",
+        "Explore HTTP x402 integration patterns and TypeScript examples. Hosted Netthouse settlement is currently unavailable; check status before attempting payment.",
     },
     ru: {
-      title: "Документация Netthouse — x402 и API-платежи",
+      title: "Документация Netthouse — x402 integration preview",
       description:
-        "Руководство по HTTP x402 для AI-агентов: тестовые платежи в USDC в Base Sepolia, обнаружение ресурсов и примеры TypeScript.",
+        "Примеры интеграции HTTP x402 для AI-агентов. Hosted x402 settlement сейчас недоступен; проверьте статус перед оплатой.",
     },
   },
 } as const;

@@ -1,30 +1,32 @@
 # Netthouse
 
-**Payments infrastructure for AI agents.**
-Double-entry ledger, x402 HTTP payments, and automatic clearing — so agents can pay, receive, and net out without you wiring a single cent.
+**Developer preview for AI-agent payment workflows.**
+Explore a double-entry ledger, transaction tooling, and the HTTP x402 protocol.
 
 **Live:** [netthouse.com](https://netthouse.com) · [Dashboard](https://app.netthouse.com) · [Docs](https://netthouse.com/docs)
+
+> **x402 service status:** Hosted settlement is currently unavailable. The Production API returns HTTP 503 for x402 resources. The Preview catalog currently advertises a zero-address test recipient. Do not send an `X-PAYMENT` header or use a funded wallet with the hosted demo. This status will be removed only after a safe testnet recipient and end-to-end settlement are verified.
 
 ## Features
 
 - **Double-entry ledger** — every transaction balances; money is never created or destroyed
-- **x402 protocol** — agents pay for HTTP requests in a single round-trip
-- **Automatic clearing** — opposing flows are netted; save 30–70% on gross transfers
+- **x402 protocol exploration** — inspect the HTTP 402 / `X-PAYMENT` integration pattern; hosted settlement is currently unavailable
+- **Automatic clearing** — review and apply clearing for opposing flows in the workspace
 - **Scoped API keys** — admin / write / read / transact permissions, revocable anytime
 - **Multi-currency accounts** — USD, EUR, tokens; crisp balances per account
 - **EN/RU dashboard** — protected by Clerk auth, live data, clearing analytics
 
-## Quickstart
+## Read-only status check
 
-### Discover paid API resources
+This request checks the current Production API status. It does not create an invoice or submit a payment:
 
 ```bash
-curl https://api.netthouse.com/discover
+curl -i https://api.netthouse.com/discover
 ```
 
-### Call a paid resource
+The endpoint currently returns `503` while hosted x402 settlement is disabled. Do not run a client that signs or sends `X-PAYMENT` until the service status above changes.
 
-Paid resources use the x402 protocol and require a USDC payment on Base. Use the official TypeScript SDK to handle the `402 Payment Required` response and retry with the signed `X-PAYMENT` header:
+The TypeScript SDK integration example remains available for developers building against their own compatible x402 server:
 
 ```bash
 npm install @netthouse/sdk
@@ -37,14 +39,12 @@ const client = createX402Client({
   privateKey: process.env.BUYER_PRIVATE_KEY as `0x${string}`,
 });
 
-const result = await client.fetch(
-  "https://api.netthouse.com/market-data"
-);
+const result = await client.fetch("https://your-x402-server.example/resource");
 
 console.log(await result.response.json());
 ```
 
-Available paid resources currently cost 0.05–0.25 USDC per request.
+Use a dedicated test wallet and verify the server's network, asset, recipient, and amount before authorizing any payment.
 
 ### Dashboard API
 

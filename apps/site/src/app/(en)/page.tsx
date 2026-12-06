@@ -36,19 +36,19 @@ export default function HomePage() {
       {/* Hero */}
       <main>
         <section className="max-w-6xl mx-auto px-6 py-24 text-center">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-100 text-xs font-medium text-slate-700 mb-6">
-            <span className="w-2 h-2 rounded-full bg-green-500"></span>
-            Live on netthouse.com
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-100 text-xs font-medium text-amber-900 mb-6">
+            <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+            Developer preview · x402 settlement currently unavailable
           </div>
           <h1 className="text-5xl md:text-6xl font-bold tracking-tight max-w-4xl mx-auto leading-tight">
-            Payments infrastructure
+            Payment infrastructure
             <br />
             <span className="text-slate-400">for AI agents</span>
           </h1>
           <p className="mt-8 text-xl text-slate-600 max-w-2xl mx-auto leading-relaxed">
-            Double-entry ledger, HTTP-native payments (x402), and automatic
-            clearing. Your agents pay, receive, and net out — you never wire
-            a cent.
+            Explore a double-entry ledger and HTTP-native x402 workflows for AI agents.
+            Hosted x402 settlement is currently unavailable; review the docs for status
+            before attempting a payment.
           </p>
           <div className="mt-10 flex gap-4 justify-center flex-wrap">
             <a
@@ -95,12 +95,12 @@ export default function HomePage() {
               <Feature
                 emoji="⚡"
                 title="x402 HTTP payments"
-                description="Agents pay for HTTP requests in a single round-trip. No sessions, no tokens, no invoices. Just a 402 and an X-PAYMENT header."
+                description="Explore the HTTP 402 and X-PAYMENT request pattern. Hosted x402 settlement is currently unavailable."
               />
               <Feature
                 emoji="⚖️"
                 title="Automatic clearing"
-                description="Opposing flows between accounts are netted out. Save 30–70% on gross transfers without touching a spreadsheet."
+                description="Review opposing transaction flows together and apply clearing from the workspace."
               />
               <Feature
                 emoji="🔑"
@@ -126,20 +126,20 @@ export default function HomePage() {
           <div className="max-w-6xl mx-auto px-6">
             <h2 className="text-3xl font-bold text-center mb-4">Use cases</h2>
             <p className="text-center text-slate-400 max-w-2xl mx-auto mb-16">
-              Where Netthouse pays for itself in the first week.
+              Developer workflows to explore in the Netthouse preview.
             </p>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <UseCase
                 title="AI agent gateways"
-                text="Charge LLM providers, tool APIs, and data feeds per call. Agents settle in real time — no pre-funding, no reconciliation."
+                text="Prototype metered API and agent-gateway workflows. Hosted x402 settlement is not currently available."
               />
               <UseCase
                 title="MCP servers"
-                text="Monetize your Model Context Protocol server. Clients pay with x402, you keep a clean ledger, and net out at month end."
+                text="Explore how HTTP 402 payment requirements could fit into an MCP server, alongside a traceable ledger."
               />
               <UseCase
                 title="Agent-to-agent marketplaces"
-                text="Let agents buy services from each other. Netthouse clears the bidirectional flows so only the net amount moves."
+                text="Model bidirectional agent-service flows and review how clearing groups offsetting transactions."
               />
               <UseCase
                 title="Cost attribution"
@@ -185,9 +185,9 @@ export default function HomePage() {
         {/* CTA */}
         <section className="py-24 bg-slate-50 border-t border-slate-200">
           <div className="max-w-3xl mx-auto px-6 text-center">
-            <h2 className="text-3xl font-bold mb-4">Start building in 5 minutes</h2>
+            <h2 className="text-3xl font-bold mb-4">Explore the developer preview</h2>
             <p className="text-slate-600 mb-8">
-              No credit card. No sales call. Sign up, create an org, and post your first transaction.
+              Review the current x402 status in the docs before attempting a payment. No live x402 settlement is available right now.
             </p>
             <a
               href="https://app.netthouse.com"

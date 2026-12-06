@@ -113,7 +113,9 @@ agent                     server                    facilitator
 - The payer wallet only signs transfer authorizations for the exact amounts it chooses to pay.
 - Verify `txHash` from server responses on [basescan.org](https://basescan.org) if you need independent proof of payment.
 
-## Live demo
+## Local testnet demo (payment-capable)
+
+This script automatically signs and submits a payment when it receives HTTP 402. Do not run it against the Netthouse Production API or Preview: Production settlement is disabled, and the current Preview catalog advertises an invalid zero-address recipient. If testing your own local x402 server, use only a dedicated test wallet, confirm the network, token, amount, and recipient first, and never use a funded mainnet wallet.
 
 ```bash
 git clone https://github.com/netthouse/netthouse
