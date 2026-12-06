@@ -61,22 +61,25 @@ export default function DocsPage() {
           <section id="introduction">
             <h1 className="text-3xl font-bold">Introduction</h1>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              Netthouse is a payments infrastructure for AI agents. It gives you HTTP-native
-              payments (x402), a double-entry ledger, and automatic netting of opposing money
-              flows — so agents can pay for resources without invoices, sessions, or manual wiring.
+              Netthouse is a developer preview for AI-agent payment workflows. It documents
+              HTTP-native x402 integration and provides a double-entry ledger with transaction
+              tooling. Hosted x402 settlement is currently unavailable.
             </p>
-            <div className="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
-              <p className="text-sm text-blue-900">
-                <b>New:</b> x402 payments are now live. Your agents can pay for API calls in USDC
-                with a single HTTP header — no accounts, no registration, no KYC.
+            <div className="mt-6 p-4 bg-amber-50 border border-amber-300 rounded-lg">
+              <p className="text-sm text-amber-950">
+                <b>Service status:</b> Hosted x402 settlement is currently unavailable. The
+                production API returns HTTP 503 for x402 resources, and the current Preview
+                catalog does not provide a valid test recipient. Do not send an X-PAYMENT header
+                or sign a payment for this hosted demo.
               </p>
             </div>
           </section>
 
           <section id="quickstart">
-            <h2 className="text-2xl font-bold">Quickstart (3 steps)</h2>
+            <h2 className="text-2xl font-bold">SDK integration example (not a live payment)</h2>
             <p className="mt-4 text-slate-600">
-              Pay for a premium API call in 3 lines of code. No account creation, no OAuth, no invoices.
+              This sample illustrates the client integration pattern only. The hosted x402 payment
+              endpoint is currently unavailable, so it will not complete a payment.
             </p>
 
             <div className="mt-6 space-y-6">
@@ -89,11 +92,11 @@ export default function DocsPage() {
               </div>
 
               <div>
-                <h3 className="text-lg font-semibold">2. Create a wallet</h3>
+                <h3 className="text-lg font-semibold">2. Create a dedicated test wallet</h3>
                 <Code lang="typescript">{`import { generatePrivateKey } from "viem/accounts";
 const privateKey = generatePrivateKey(); // 0x...`}</Code>
                 <p className="mt-2 text-sm text-slate-500">
-                  Use Base Sepolia testnet USDC only; the API must be configured with X402_NETWORK=base-sepolia. Netthouse Base mainnet settlement is temporarily disabled until spend limits and an emergency stop are enforced.
+                  Never use a funded wallet with this sample. Base mainnet settlement is disabled, and a safe hosted testnet recipient is not currently configured.
                 </p>
               </div>
 
@@ -356,20 +359,19 @@ HTTP/1.1 200 OK
           </section>
 
           <section id="live">
-            <h2 className="text-2xl font-bold">Live catalog</h2>
+            <h2 className="text-2xl font-bold">Service status</h2>
             <p className="mt-4 text-slate-600 leading-relaxed">
-              The hosted x402 flow allows Base Sepolia only when X402_NETWORK=base-sepolia is configured; otherwise it returns 503. Base mainnet settlement is disabled:
+              As of December 5, 2026, the Production API returns HTTP 503 for x402 resources because Base mainnet settlement is disabled. Preview advertises Base Sepolia, but its current recipient address is zero. Do not submit a payment payload on either endpoint.
             </p>
             <Code>{`curl ${API}/discover | jq`}</Code>
             <p className="mt-4 text-slate-600">
-              Use Base Sepolia testnet USDC for evaluation after the API is configured for that network. Base mainnet settlement is temporarily disabled until spend limits and an emergency stop are enforced. See testnet transactions on
-                <a href="https://sepolia.basescan.org" className="text-blue-600 hover:underline" target="_blank">Sepolia Basescan</a>.
+              We will publish a payment walkthrough only after the Preview has a valid test recipient and the full testnet settlement has been verified. No live x402 settlement is available right now.
             </p>
 
             <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Network</h4>
-                <p className="text-sm text-slate-600">Base Sepolia only (requires API configuration)</p>
+                <p className="text-sm text-slate-600">Base mainnet disabled; Preview recipient not ready</p>
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Currency</h4>
@@ -377,12 +379,12 @@ HTTP/1.1 200 OK
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Example price</h4>
-                <p className="text-sm text-slate-600">0.05–0.25 USDC per API call</p>
+                <p className="text-sm text-slate-600">Configured sample prices; not payable currently</p>
 
               </div>
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg">
                 <h4 className="font-semibold text-sm mb-2">Settlement</h4>
-                <p className="text-sm text-slate-600">~3 seconds (Base block time)</p>
+                <p className="text-sm text-slate-600">Settlement unavailable</p>
               </div>
             </div>
           </section>
@@ -391,7 +393,7 @@ HTTP/1.1 200 OK
             <div className="p-6 bg-slate-900 text-white rounded-lg">
               <h3 className="text-xl font-bold mb-2">Ready to build?</h3>
               <p className="text-slate-300 mb-4">
-                Sign in to the dashboard with Clerk, create an organization, issue an API key for an external integration, and start accepting x402 payments from AI agents.
+                Explore the dashboard and ledger features. Hosted x402 settlement is currently unavailable; check this page again before attempting a payment.
               </p>
               <div className="flex gap-4">
                 <a
