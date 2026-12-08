@@ -106,6 +106,41 @@
       "when": 1796151720445,
       "tag": "0013_add_subscriptions_org_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796649149128,
+      "tag": "0015_x402_fee_split_settlement_ledger",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796655852005,
+      "tag": "0016_x402_fee_split_signed_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796663594230,
+      "tag": "0017_x402_fee_split_reconciliation_lease",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796720806119,
+      "tag": "0018_x402_fee_split_budget_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796757809000,
+      "tag": "0019_x402_fee_split_actual_fee_accounting",
+      "breakpoints": true
     }
   ]
 }

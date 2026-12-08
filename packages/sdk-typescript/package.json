@@ -9,6 +9,10 @@
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
+    },
+    "./x402-v2": {
+      "types": "./src/x402-v2.ts",
+      "import": "./src/x402-v2.ts"
     }
   },
   "files": [
@@ -39,8 +43,10 @@
     "url": "https://github.com/netthouse/netthouse/issues"
   },
   "dependencies": {
+    "@x402/core": "2.32.0",
     "viem": "^2.21.26",
-    "x402": "^1.2.0"
+    "x402": "^1.2.0",
+    "zod": "^3.23.0"
   },
   "devDependencies": {
     "typescript": "^5.7.3"

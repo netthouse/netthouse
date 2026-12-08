@@ -1,0 +1,353 @@
+import { isAddress, keccak256, parseUnits, type Address, type Hex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import type { LocalAccount } from "viem/accounts";
+import { createKeyringSignedTransactionCipherFromEnv } from "./signed-transaction-keyring.js";
+import type { SignedTransactionCipher } from "./signed-transaction-cipher.js";
+
+export const BASE_MAINNET_X402_V2_NETWORK = "eip155:8453" as const;
+export const BASE_MAINNET_USDC_ADDRESS: Address = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+
+const ADDRESS_PATTERN = /^0x[a-f0-9]{40}$/i;
+const PRIVATE_KEY_PATTERN = /^0x[a-f0-9]{64}$/i;
+const HASH_PATTERN = /^0x[a-f0-9]{64}$/i;
+const SECP256K1_ORDER = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+
+const TOKEN_ABI = [
+  { type: "function", name: "name", stateMutability: "view", inputs: [], outputs: [{ type: "string" }] },
+  { type: "function", name: "symbol", stateMutability: "view", inputs: [], outputs: [{ type: "string" }] },
+  { type: "function", name: "decimals", stateMutability: "view", inputs: [], outputs: [{ type: "uint8" }] },
+] as const;
+
+const SPLITTER_CONFIG_ABI = [
+  { type: "function", name: "usdc", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
+  { type: "function", name: "quoteSigner", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
+  { type: "function", name: "feeRecipient", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
+  { type: "function", name: "pauseGuardian", stateMutability: "view", inputs: [], outputs: [{ type: "address" }] },
+  { type: "function", name: "paused", stateMutability: "view", inputs: [], outputs: [{ type: "bool" }] },
+] as const;
+
+export interface ProductionX402V2Config {
+  network: typeof BASE_MAINNET_X402_V2_NETWORK;
+  chainId: 8453;
+  rpcUrl: string;
+  databaseUrl: string;
+  asset: typeof BASE_MAINNET_USDC_ADDRESS;
+  splitter: Address;
+  splitterCodeHash: Hex;
+  seller: Address;
+  treasury: Address;
+  quoteSignerAddress: Address;
+  relayerAddress: Address;
+  pauseGuardian: Address;
+  quoteSigner: LocalAccount;
+  relayer: LocalAccount;
+  signedTransactionCipher: SignedTransactionCipher;
+  assetDomainName: "USD Coin";
+  price: string;
+  feeBps: number;
+  confirmationsRequired: number;
+  finalityTimeoutMs: number;
+  maxDailySettlements: number;
+  maxDailyGasWei: bigint;
+  maxGasPerSettlementWei: bigint;
+  maxDailyTotalFeeWei: bigint;
+  maxTotalFeePerSettlementWei: bigint;
+}
+
+export interface ProductionX402V2ChainReader {
+  getChainId(): Promise<number>;
+  getBytecode(args: { address: Address }): Promise<Hex | undefined>;
+  readContract(args: {
+    address: Address;
+    abi: readonly unknown[];
+    functionName: string;
+  }): Promise<unknown>;
+}
+
+function required(env: NodeJS.ProcessEnv, name: string): string {
+  const value = env[name]?.trim();
+  if (!value) throw new Error(`${name} is required when Production x402 v2 is enabled`);
+  return value;
+}
+
+function strictAddress(value: string, name: string): Address {
+  if (!ADDRESS_PATTERN.test(value) || !isAddress(value, { strict: true }) || /^0x0{40}$/i.test(value)) {
+    throw new Error(`${name} must be a checksummed 20-byte EVM address`);
+  }
+  return value as Address;
+}
+
+function privateKey(value: string, name: string): Hex {
+  if (!PRIVATE_KEY_PATTERN.test(value)) throw new Error(`${name} must be a 32-byte hex private key`);
+  const scalar = BigInt(value);
+  if (scalar <= 0n || scalar >= SECP256K1_ORDER) throw new Error(`${name} is outside the secp256k1 scalar range`);
+  return value as Hex;
+}
+
+function positiveInteger(env: NodeJS.ProcessEnv, name: string, maximum: number): number {
+  const raw = required(env, name);
+  if (!/^[1-9][0-9]*$/.test(raw)) throw new Error(`${name} must be a positive integer`);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value > maximum) throw new Error(`${name} is outside the allowed range`);
+  return value;
+}
+
+function positiveEtherWeiAmount(env: NodeJS.ProcessEnv, name: string): bigint {
+  const raw = required(env, name);
+  if (!/^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,18})?$/.test(raw)) {
+    throw new Error(`${name} must be a positive ETH amount with at most 18 decimals`);
+  }
+  const value = parseUnits(raw, 18);
+  if (value <= 0n) throw new Error(`${name} must be a positive ETH amount`);
+  if (value >= 10n ** 78n) {
+    throw new Error(`${name} is outside the supported positive wei range`);
+  }
+  return value;
+}
+
+function httpsRpcUrl(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("X402_V2_PRODUCTION_RPC_URL must be an HTTPS URL");
+  }
+  if (url.protocol !== "https:" || LOOPBACK_HOSTS.has(url.hostname) || url.username || url.password) {
+    throw new Error("X402_V2_PRODUCTION_RPC_URL must be an HTTPS URL and must not contain URL user-info");
+  }
+  return url.toString();
+}
+
+function tlsDatabaseUrl(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("DATABASE_URL must be a TLS PostgreSQL URL for Production x402 v2");
+  }
+  const sslMode = url.searchParams.get("sslmode")?.toLowerCase();
+  if (
+    (url.protocol !== "postgres:" && url.protocol !== "postgresql:") ||
+    !url.hostname || LOOPBACK_HOSTS.has(url.hostname) ||
+    !["require", "verify-ca", "verify-full"].includes(sslMode ?? "")
+  ) {
+    throw new Error("DATABASE_URL must use remote PostgreSQL with sslmode=require, verify-ca, or verify-full");
+  }
+  return value;
+}
+
+function sameAddress(left: string, right: string): boolean {
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+function assertDistinctRoles(addresses: readonly Address[]): void {
+  const unique = new Set(addresses.map((address) => address.toLowerCase()));
+  if (unique.size !== addresses.length) {
+    throw new Error("Production x402 wallet and payout addresses must be unique");
+  }
+}
+
+function loadFeeRate(env: NodeJS.ProcessEnv): number {
+  const raw = required(env, "X402_V2_PRODUCTION_FEE_BPS");
+  if (!/^[1-9][0-9]{0,3}$/.test(raw)) {
+    throw new Error("X402_V2_PRODUCTION_FEE_BPS must be an integer from 1 through 1000");
+  }
+  const feeBps = Number(raw);
+  if (feeBps > 1_000) throw new Error("X402_V2_PRODUCTION_FEE_BPS exceeds the contract's 10% cap");
+  return feeBps;
+}
+
+function loadPrice(env: NodeJS.ProcessEnv): string {
+  const raw = required(env, "X402_V2_PRODUCTION_PRICE_USDC");
+  if (!/^\d+(?:\.\d{1,6})?$/.test(raw) || parseUnits(raw, 6) <= 0n) {
+    throw new Error("X402_V2_PRODUCTION_PRICE_USDC must be a positive USDC amount with at most six decimals");
+  }
+  return `$${raw} USDC`;
+}
+
+/** Disabled unless the explicit Production switch is true; never falls back to test or local settings. */
+export function loadProductionX402V2Config(
+  env: NodeJS.ProcessEnv = process.env,
+): ProductionX402V2Config | undefined {
+  if (env.X402_V2_PRODUCTION_ENABLED !== "true") return undefined;
+  if (env.NODE_ENV !== "production") throw new Error("Production x402 v2 requires NODE_ENV=production");
+  if (env.X402_V2_LOCAL_ENABLED === "true") {
+    throw new Error("Local and Production x402 v2 cannot be enabled together");
+  }
+  if (env.X402_V2_PRODUCTION_NETWORK && env.X402_V2_PRODUCTION_NETWORK !== BASE_MAINNET_X402_V2_NETWORK) {
+    throw new Error(`Production x402 v2 supports only ${BASE_MAINNET_X402_V2_NETWORK}`);
+  }
+
+  const rpcUrl = httpsRpcUrl(required(env, "X402_V2_PRODUCTION_RPC_URL"));
+  const databaseUrl = tlsDatabaseUrl(required(env, "DATABASE_URL"));
+  const configuredAsset = env.X402_V2_PRODUCTION_USDC_ADDRESS?.trim();
+  if (configuredAsset && (!isAddress(configuredAsset, { strict: true }) ||
+      !sameAddress(configuredAsset, BASE_MAINNET_USDC_ADDRESS))) {
+    throw new Error("Production x402 v2 is pinned to the verified Base Mainnet USDC address");
+  }
+  const splitter = strictAddress(required(env, "X402_V2_PRODUCTION_SPLITTER_ADDRESS"), "X402_V2_PRODUCTION_SPLITTER_ADDRESS");
+  const splitterCodeHashRaw = required(env, "X402_V2_PRODUCTION_SPLITTER_CODE_HASH");
+  if (!HASH_PATTERN.test(splitterCodeHashRaw) || /^0x0{64}$/i.test(splitterCodeHashRaw)) {
+    throw new Error("X402_V2_PRODUCTION_SPLITTER_CODE_HASH must be a non-zero 32-byte hash");
+  }
+  const splitterCodeHash = splitterCodeHashRaw as Hex;
+  const seller = strictAddress(required(env, "X402_V2_PRODUCTION_SELLER_ADDRESS"), "X402_V2_PRODUCTION_SELLER_ADDRESS");
+  const treasury = strictAddress(required(env, "X402_V2_PRODUCTION_TREASURY_ADDRESS"), "X402_V2_PRODUCTION_TREASURY_ADDRESS");
+  const quoteSignerAddress = strictAddress(required(env, "X402_V2_PRODUCTION_QUOTE_SIGNER_ADDRESS"), "X402_V2_PRODUCTION_QUOTE_SIGNER_ADDRESS");
+  const relayerAddress = strictAddress(required(env, "X402_V2_PRODUCTION_RELAYER_ADDRESS"), "X402_V2_PRODUCTION_RELAYER_ADDRESS");
+  const pauseGuardian = strictAddress(required(env, "X402_V2_PRODUCTION_PAUSE_GUARDIAN_ADDRESS"), "X402_V2_PRODUCTION_PAUSE_GUARDIAN_ADDRESS");
+  assertDistinctRoles([seller, treasury, quoteSignerAddress, relayerAddress, pauseGuardian]);
+
+  const quoteSignerKey = privateKey(required(env, "X402_V2_PRODUCTION_QUOTE_SIGNER_PRIVATE_KEY"), "X402_V2_PRODUCTION_QUOTE_SIGNER_PRIVATE_KEY");
+  const relayerKey = privateKey(required(env, "X402_V2_PRODUCTION_RELAYER_PRIVATE_KEY"), "X402_V2_PRODUCTION_RELAYER_PRIVATE_KEY");
+  if (quoteSignerKey.toLowerCase() === relayerKey.toLowerCase()) {
+    throw new Error("Production x402 quote signer and relayer must use separate keys");
+  }
+  const quoteSigner = privateKeyToAccount(quoteSignerKey);
+  const relayer = privateKeyToAccount(relayerKey);
+  if (!sameAddress(quoteSigner.address, quoteSignerAddress)) {
+    throw new Error("Production x402 quote signer private key does not match its configured public address");
+  }
+  if (!sameAddress(relayer.address, relayerAddress)) {
+    throw new Error("Production x402 relayer private key does not match its configured public address");
+  }
+
+  const legacyKeys = [
+    env.X402_FACILITATOR_PRIVATE_KEY,
+    env.X402_LIVE_FACILITATOR_PRIVATE_KEY,
+    env.X402_TEST_FACILITATOR_PRIVATE_KEY,
+  ].filter((value): value is string => Boolean(value));
+  if (legacyKeys.some((key) => key.toLowerCase() === quoteSignerKey.toLowerCase() || key.toLowerCase() === relayerKey.toLowerCase())) {
+    throw new Error("Production x402 signing keys must not reuse existing facilitator keys");
+  }
+  const encryptionKeys = Object.entries(env)
+    .filter(([name]) => name.startsWith("X402_V2_SIGNED_TX_KEY_") || name === "X402_V2_SIGNED_TX_LEGACY_V1_KEY")
+    .map(([, value]) => value?.trim().toLowerCase())
+    .filter((value): value is string => Boolean(value));
+  if (encryptionKeys.some((key) => key === quoteSignerKey.toLowerCase() || key === relayerKey.toLowerCase())) {
+    throw new Error("Production x402 encryption keys must be distinct from all signing keys");
+  }
+  const signedTransactionCipher = createKeyringSignedTransactionCipherFromEnv(env);
+
+  const feeBps = loadFeeRate(env);
+  const price = loadPrice(env);
+  const confirmationsRequired = positiveInteger(env, "X402_V2_PRODUCTION_CONFIRMATIONS_REQUIRED", 100_000);
+  const finalityTimeoutMs = positiveInteger(env, "X402_V2_PRODUCTION_FINALITY_TIMEOUT_MS", 120_000);
+  const maxDailySettlements = positiveInteger(env, "X402_V2_PRODUCTION_MAX_DAILY_SETTLEMENTS", 100_000);
+  const maxDailyGasWei = positiveEtherWeiAmount(env, "X402_V2_PRODUCTION_MAX_DAILY_GAS_ETH");
+  const maxGasPerSettlementWei = positiveEtherWeiAmount(env, "X402_V2_PRODUCTION_MAX_GAS_PER_SETTLEMENT_ETH");
+  const maxDailyTotalFeeWei = positiveEtherWeiAmount(env, "X402_V2_PRODUCTION_MAX_DAILY_TOTAL_FEE_ETH");
+  const maxTotalFeePerSettlementWei = positiveEtherWeiAmount(env, "X402_V2_PRODUCTION_MAX_TOTAL_FEE_PER_SETTLEMENT_ETH");
+  if (maxGasPerSettlementWei > maxDailyGasWei) {
+    throw new Error("X402_V2_PRODUCTION_MAX_GAS_PER_SETTLEMENT_ETH must not exceed the daily gas budget");
+  }
+  if (maxTotalFeePerSettlementWei > maxDailyTotalFeeWei) {
+    throw new Error("X402_V2_PRODUCTION_MAX_TOTAL_FEE_PER_SETTLEMENT_ETH must not exceed the daily total fee budget");
+  }
+
+  return {
+    network: BASE_MAINNET_X402_V2_NETWORK,
+    chainId: 8453,
+    rpcUrl,
+    databaseUrl,
+    asset: BASE_MAINNET_USDC_ADDRESS,
+    splitter,
+    splitterCodeHash,
+    seller,
+    treasury,
+    quoteSignerAddress,
+    relayerAddress,
+    pauseGuardian,
+    quoteSigner,
+    relayer,
+    signedTransactionCipher,
+    assetDomainName: "USD Coin",
+    price,
+    feeBps,
+    confirmationsRequired,
+    finalityTimeoutMs,
+    maxDailySettlements,
+    maxDailyGasWei,
+    maxGasPerSettlementWei,
+    maxDailyTotalFeeWei,
+    maxTotalFeePerSettlementWei,
+  };
+}
+
+function assertPresentCode(code: Hex | undefined, label: string): asserts code is Hex {
+  if (!code || code === "0x") throw new Error(`Production x402 startup check failed: ${label} has no contract code`);
+}
+
+async function readContract(
+  reader: ProductionX402V2ChainReader,
+  address: Address,
+  abi: readonly unknown[],
+  functionName: string,
+): Promise<unknown> {
+  try {
+    return await reader.readContract({ address, abi, functionName });
+  } catch {
+    throw new Error(`Production x402 startup check failed: could not read ${functionName}`);
+  }
+}
+
+/** Read-only Base Mainnet startup gate; does not submit transactions or modify chain state. */
+export async function assertProductionX402V2OnchainReady(
+  config: ProductionX402V2Config,
+  reader: ProductionX402V2ChainReader,
+): Promise<void> {
+  let chainId: number;
+  try {
+    chainId = await reader.getChainId();
+  } catch {
+    throw new Error("Production x402 startup check failed: Base Mainnet RPC chain ID is unavailable");
+  }
+  if (chainId !== config.chainId) {
+    throw new Error(`Production x402 requires Base Mainnet chain ID ${config.chainId}`);
+  }
+
+  let tokenCode: Hex | undefined;
+  let splitterCode: Hex | undefined;
+  try {
+    [tokenCode, splitterCode] = await Promise.all([
+      reader.getBytecode({ address: config.asset }),
+      reader.getBytecode({ address: config.splitter }),
+    ]);
+  } catch {
+    throw new Error("Production x402 startup check failed: contract bytecode could not be read");
+  }
+  assertPresentCode(tokenCode, "Base USDC");
+  assertPresentCode(splitterCode, "fee splitter");
+  if (keccak256(splitterCode).toLowerCase() !== config.splitterCodeHash.toLowerCase()) {
+    throw new Error("Production x402 fee splitter runtime code hash does not match the pinned hash");
+  }
+
+  const [tokenName, tokenSymbol, tokenDecimals, splitterUsdc, quoteSigner, feeRecipient, pauseGuardian, paused] = await Promise.all([
+    readContract(reader, config.asset, TOKEN_ABI, "name"),
+    readContract(reader, config.asset, TOKEN_ABI, "symbol"),
+    readContract(reader, config.asset, TOKEN_ABI, "decimals"),
+    readContract(reader, config.splitter, SPLITTER_CONFIG_ABI, "usdc"),
+    readContract(reader, config.splitter, SPLITTER_CONFIG_ABI, "quoteSigner"),
+    readContract(reader, config.splitter, SPLITTER_CONFIG_ABI, "feeRecipient"),
+    readContract(reader, config.splitter, SPLITTER_CONFIG_ABI, "pauseGuardian"),
+    readContract(reader, config.splitter, SPLITTER_CONFIG_ABI, "paused"),
+  ]);
+
+  if (tokenName !== "USD Coin" || tokenSymbol !== "USDC" || Number(tokenDecimals) !== 6) {
+    throw new Error("Production x402 Base USDC identity check failed");
+  }
+  if (!sameAddress(String(splitterUsdc), config.asset)) {
+    throw new Error("Production x402 splitter USDC getter does not match the Base USDC asset");
+  }
+  if (!sameAddress(String(quoteSigner), config.quoteSignerAddress)) {
+    throw new Error("Production x402 splitter quoteSigner getter does not match configuration");
+  }
+  if (!sameAddress(String(feeRecipient), config.treasury)) {
+    throw new Error("Production x402 splitter feeRecipient getter does not match the Treasury address");
+  }
+  if (!sameAddress(String(pauseGuardian), config.pauseGuardian)) {
+    throw new Error("Production x402 splitter pauseGuardian getter does not match configuration");
+  }
+  if (paused !== false) throw new Error("Production x402 fee splitter must not be paused");
+}

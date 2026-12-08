@@ -1,0 +1,369 @@
+import Fastify from "fastify";
+import cors from "@fastify/cors";
+import { describe, expect, it, vi } from "vitest";
+import {
+  decodePaymentRequiredHeader,
+  decodePaymentResponseHeader,
+  x402HTTPClient,
+} from "@x402/core/http";
+import { x402Client } from "@x402/core/client";
+import type { SettleResponse } from "@x402/core/types";
+import { createFeeSplitClientHandler } from "@netthouse/sdk/x402-v2";
+import {
+  FEE_SPLIT_FACILITATOR_PREFIX,
+  LOCAL_FEE_SPLIT_RESOURCE_PATH,
+  registerLocalFeeSplitV2Routes,
+  registerFeeSplitV2Routes,
+} from "../src/x402/v2/fastify.js";
+import { createFeeSplitFacilitatorHandler } from "../src/x402/v2/fee-split-facilitator.js";
+import { createFeeSplitServerHandler } from "../src/x402/v2/fee-split-server.js";
+import type { FeeSplitSettlementAdapter } from "../src/x402/v2/fee-split-facilitator.js";
+import { FeeSplitSettlementStateInconsistentError } from "../src/x402/v2/settlement-store.js";
+import { createCoinbaseMarketDataProvider } from "../src/x402/v2/coinbase-market-data.js";
+import {
+  COINBASE_MARKET_DATA_RESOURCE_PATH,
+  createCoinbaseMarketDataResourceRoute,
+} from "../src/x402/v2/coinbase-market-data-route.js";
+import {
+  ASSET,
+  BUYER_ACCOUNT,
+  FEE_RECIPIENT_ACCOUNT,
+  NETWORK,
+  NOW,
+  QUOTE_ACCOUNT,
+  RELAYER_ACCOUNT,
+  SELLER_ACCOUNT,
+  SPLITTER,
+} from "./fixtures/x402-v2.js";
+
+const TX_HASH = `0x${"c".repeat(64)}`;
+
+async function makeApp(adapterOverride?: FeeSplitSettlementAdapter) {
+  const adapter: FeeSplitSettlementAdapter = adapterOverride ?? {
+    simulate: vi.fn().mockResolvedValue(undefined),
+    settle: vi.fn(async (call): Promise<SettleResponse> => ({
+      success: true,
+      transaction: TX_HASH,
+      network: call.network,
+      payer: call.authorization.from,
+      amount: call.quote.gross,
+      extra: { fee: "5000", sellerNet: "45000" },
+    })),
+  };
+  const serverHandler = createFeeSplitServerHandler({
+    network: NETWORK,
+    asset: ASSET,
+    splitter: SPLITTER,
+    assetDomainName: "USD Coin",
+    quoteSigner: QUOTE_ACCOUNT,
+    nowSeconds: () => NOW,
+    resolvePolicy: () => ({
+      seller: SELLER_ACCOUNT.address,
+      feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
+      feeBps: 1_000,
+      policyId: "org-local",
+      policyVersion: 3,
+    }),
+  });
+  const facilitatorHandler = createFeeSplitFacilitatorHandler({
+    network: NETWORK,
+    asset: ASSET,
+    splitter: SPLITTER,
+    feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
+    assetDomainName: "USD Coin",
+    quoteSigner: QUOTE_ACCOUNT.address,
+    relayerAddress: RELAYER_ACCOUNT.address,
+    adapter,
+    nowSeconds: () => NOW,
+  });
+
+  const app = Fastify();
+  await app.register(cors, {
+    origin: ["http://localhost:3000"],
+    methods: ["GET", "POST", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "PAYMENT-SIGNATURE"],
+    exposedHeaders: ["PAYMENT-REQUIRED", "PAYMENT-RESPONSE"],
+  });
+  await registerLocalFeeSplitV2Routes(app, {
+    network: NETWORK,
+    asset: ASSET,
+    splitter: SPLITTER,
+    serverHandler,
+    facilitatorHandler,
+  });
+  await app.ready();
+  return { app, adapter };
+}
+
+async function makeClientPayload(paymentRequiredHeader: string) {
+  const httpClient = new x402HTTPClient(
+    x402Client.fromConfig({
+      schemes: [{
+        network: NETWORK,
+        client: createFeeSplitClientHandler({
+          network: NETWORK,
+          asset: ASSET,
+          splitter: SPLITTER,
+          feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
+          assetDomainName: "USD Coin",
+          quoteSigner: QUOTE_ACCOUNT.address,
+          account: BUYER_ACCOUNT,
+          nowSeconds: () => NOW,
+        }),
+      }],
+      spendControls: {
+        allowedAssets: [{ network: NETWORK, asset: ASSET, maxAmountPerPayment: "1000000" }],
+      },
+    }),
+  );
+  const paymentRequired = decodePaymentRequiredHeader(paymentRequiredHeader);
+  return { httpClient, paymentRequired, payload: await httpClient.createPaymentPayload(paymentRequired) };
+}
+
+describe("local x402 v2 Fastify bridge", () => {
+  it("runs a resource data preflight before payment middleware and serves its captured snapshot", async () => {
+    const adapter: FeeSplitSettlementAdapter = {
+      simulate: vi.fn().mockResolvedValue(undefined),
+      settle: vi.fn(async (call): Promise<SettleResponse> => ({
+        success: true,
+        transaction: TX_HASH,
+        network: call.network,
+        payer: call.authorization.from,
+        amount: call.quote.gross,
+        extra: { fee: "5000", sellerNet: "45000" },
+      })),
+    };
+    const serverHandler = createFeeSplitServerHandler({
+      network: NETWORK,
+      asset: ASSET,
+      splitter: SPLITTER,
+      assetDomainName: "USD Coin",
+      quoteSigner: QUOTE_ACCOUNT,
+      nowSeconds: () => NOW,
+      resolvePolicy: () => ({
+        seller: SELLER_ACCOUNT.address,
+        feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
+        feeBps: 1_000,
+        policyId: "org-market-data",
+        policyVersion: 1,
+      }),
+    });
+    const facilitatorHandler = createFeeSplitFacilitatorHandler({
+      network: NETWORK,
+      asset: ASSET,
+      splitter: SPLITTER,
+      feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
+      assetDomainName: "USD Coin",
+      quoteSigner: QUOTE_ACCOUNT.address,
+      relayerAddress: RELAYER_ACCOUNT.address,
+      adapter,
+      nowSeconds: () => NOW,
+    });
+    const app = Fastify();
+    const path = COINBASE_MARKET_DATA_RESOURCE_PATH;
+    let upstreamAvailable = false;
+    const marketDataProvider = createCoinbaseMarketDataProvider({
+      fetcher: vi.fn(async (input: string | URL) => {
+        if (!upstreamAvailable) return { ok: false, async json() { return {}; } };
+        return {
+          ok: true,
+          async json() {
+            return String(input).includes("BTC-USD")
+              ? { data: { amount: "67000", currency: "USD", base: "BTC" } }
+              : { data: { amount: "3500", currency: "USD", base: "ETH" } };
+          },
+        };
+      }),
+    });
+    await registerFeeSplitV2Routes(app, {
+      network: NETWORK,
+      asset: ASSET,
+      splitter: SPLITTER,
+      serverHandler,
+      facilitatorHandler,
+      resource: createCoinbaseMarketDataResourceRoute({ price: "$0.05 USDC", provider: marketDataProvider }),
+    });
+    await app.ready();
+    try {
+      const unavailable = await app.inject({ method: "GET", url: path });
+      expect(unavailable.statusCode).toBe(503);
+      expect(unavailable.json()).toEqual({ error: "resource_unavailable" });
+      expect(unavailable.headers["payment-required"]).toBeUndefined();
+
+      upstreamAvailable = true;
+      const challenge = await app.inject({ method: "GET", url: path });
+      expect(challenge.statusCode).toBe(402);
+      expect(challenge.headers["payment-required"]).toBeDefined();
+      const { httpClient, payload } = await makeClientPayload(String(challenge.headers["payment-required"]));
+      const paid = await app.inject({
+        method: "GET",
+        url: path,
+        headers: httpClient.encodePaymentSignatureHeader(payload),
+      });
+      expect(paid.statusCode).toBe(200);
+      expect(paid.json()).toMatchObject({
+        provider: "Coinbase Data API",
+        quoteCurrency: "USD",
+        indicativeOnly: true,
+        assets: [
+          { symbol: "BTC", priceUsd: "67000" },
+          { symbol: "ETH", priceUsd: "3500" },
+        ],
+      });
+      expect(adapter.settle).toHaveBeenCalledOnce();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("returns a signed v2 challenge and exposes standard payment headers through CORS", async () => {
+    const { app } = await makeApp();
+    try {
+      const challenge = await app.inject({
+        method: "GET",
+        url: LOCAL_FEE_SPLIT_RESOURCE_PATH,
+        headers: { origin: "http://localhost:3000" },
+      });
+      expect(challenge.statusCode).toBe(402);
+      expect(challenge.headers["payment-required"]).toBeDefined();
+      expect(challenge.headers["access-control-expose-headers"]).toContain("PAYMENT-REQUIRED");
+
+      const paymentRequired = decodePaymentRequiredHeader(String(challenge.headers["payment-required"]));
+      expect(paymentRequired.x402Version).toBe(2);
+      expect(paymentRequired.accepts[0]).toMatchObject({
+        scheme: "exact",
+        network: NETWORK,
+        amount: "50000",
+        asset: ASSET,
+        payTo: SPLITTER,
+        extra: {
+          assetTransferMethod: "netthouse-fee-split",
+          name: "USD Coin",
+          version: "2",
+        },
+      });
+      expect(paymentRequired.accepts[0]?.extra?.feeSplitQuote).toBeDefined();
+
+      const preflight = await app.inject({
+        method: "OPTIONS",
+        url: LOCAL_FEE_SPLIT_RESOURCE_PATH,
+        headers: {
+          origin: "http://localhost:3000",
+          "access-control-request-method": "GET",
+          "access-control-request-headers": "PAYMENT-SIGNATURE",
+        },
+      });
+      expect(preflight.statusCode).toBe(204);
+      expect(preflight.headers["access-control-allow-headers"]?.toLowerCase()).toContain("payment-signature");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("supports standard supported/verify/settle and a paid v2 resource request", async () => {
+    const { app, adapter } = await makeApp();
+    try {
+      const supported = await app.inject({ method: "GET", url: `${FEE_SPLIT_FACILITATOR_PREFIX}/supported` });
+      expect(supported.statusCode).toBe(200);
+      expect(supported.json()).toMatchObject({
+        kinds: [{ x402Version: 2, scheme: "exact", network: NETWORK, extra: { assetTransferMethod: "netthouse-fee-split" } }],
+        signers: { "eip155:*": [RELAYER_ACCOUNT.address] },
+      });
+
+      const challenge = await app.inject({ method: "GET", url: LOCAL_FEE_SPLIT_RESOURCE_PATH });
+      const paymentHeader = String(challenge.headers["payment-required"]);
+      const { httpClient, paymentRequired, payload } = await makeClientPayload(paymentHeader);
+      expect(paymentRequired.x402Version).toBe(2);
+
+      const requestBody = {
+        x402Version: 2,
+        paymentPayload: payload,
+        paymentRequirements: payload.accepted,
+      };
+      const verify = await app.inject({
+        method: "POST",
+        url: `${FEE_SPLIT_FACILITATOR_PREFIX}/verify`,
+        payload: requestBody,
+      });
+      expect(verify.statusCode).toBe(200);
+      expect(verify.json()).toMatchObject({ isValid: true, payer: BUYER_ACCOUNT.address });
+
+      const settle = await app.inject({
+        method: "POST",
+        url: `${FEE_SPLIT_FACILITATOR_PREFIX}/settle`,
+        payload: requestBody,
+      });
+      expect(settle.statusCode).toBe(200);
+      expect(settle.json()).toMatchObject({ success: true, transaction: TX_HASH, network: NETWORK });
+
+      const signatureHeaders = httpClient.encodePaymentSignatureHeader(payload);
+      const paid = await app.inject({
+        method: "GET",
+        url: LOCAL_FEE_SPLIT_RESOURCE_PATH,
+        headers: signatureHeaders,
+      });
+      expect(paid.statusCode).toBe(200);
+      expect(paid.headers["payment-response"]).toBeDefined();
+      expect(decodePaymentResponseHeader(String(paid.headers["payment-response"]))).toMatchObject({
+        success: true,
+        transaction: TX_HASH,
+      });
+      expect(adapter.simulate).toHaveBeenCalled();
+      expect(adapter.settle).toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("reports a stored settlement inconsistency during verify before chain simulation", async () => {
+    const adapter: FeeSplitSettlementAdapter = {
+      simulate: vi.fn().mockRejectedValue(new FeeSplitSettlementStateInconsistentError()),
+      settle: vi.fn(),
+    };
+    const { app } = await makeApp(adapter);
+    try {
+      const challenge = await app.inject({ method: "GET", url: LOCAL_FEE_SPLIT_RESOURCE_PATH });
+      const { payload } = await makeClientPayload(String(challenge.headers["payment-required"]));
+      const response = await app.inject({
+        method: "POST",
+        url: `${FEE_SPLIT_FACILITATOR_PREFIX}/verify`,
+        payload: { x402Version: 2, paymentPayload: payload, paymentRequirements: payload.accepted },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ isValid: false, invalidReason: "settlement_state_inconsistent" });
+      expect(adapter.simulate).toHaveBeenCalledOnce();
+      expect(adapter.settle).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("rejects malformed standard facilitator request bodies", async () => {
+    const { app } = await makeApp();
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: `${FEE_SPLIT_FACILITATOR_PREFIX}/verify`,
+        payload: { x402Version: 1, paymentPayload: {}, paymentRequirements: {} },
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({ error: "invalid_x402_v2_request" });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("refuses non-Anvil network registration", async () => {
+    const app = Fastify();
+    const noOp = { scheme: "exact" } as never;
+    await expect(registerLocalFeeSplitV2Routes(app, {
+      network: "eip155:8453" as never,
+      asset: ASSET,
+      splitter: SPLITTER,
+      serverHandler: noOp,
+      facilitatorHandler: noOp,
+    })).rejects.toThrow("restricted to Anvil chain 31337");
+    await app.close();
+  });
+});

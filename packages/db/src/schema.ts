@@ -650,3 +650,127 @@ export const x402FacilitatorSettlements = pgTable(
     ),
   ],
 );
+
+
+// Immutable authorization snapshot plus durable replay barrier for atomic fee-split settlements.
+export const x402FeeSplitSettlements = pgTable(
+  "x402_fee_split_settlements",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    fingerprint: varchar("fingerprint", { length: 64 }).notNull(),
+    requestHash: varchar("request_hash", { length: 64 }).notNull(),
+    reservationToken: uuid("reservation_token").notNull(),
+    status: varchar("status", { length: 16 }).notNull().default("reserved"),
+    outboxVersion: integer("outbox_version"),
+    network: varchar("network", { length: 80 }).notNull(),
+    quoteId: varchar("quote_id", { length: 66 }).notNull(),
+    payerAddress: varchar("payer_address", { length: 42 }).notNull(),
+    sellerAddress: varchar("seller_address", { length: 42 }).notNull(),
+    feeRecipientAddress: varchar("fee_recipient_address", { length: 42 }).notNull(),
+    tokenAddress: varchar("token_address", { length: 42 }).notNull(),
+    splitterAddress: varchar("splitter_address", { length: 42 }).notNull(),
+    grossRaw: numeric("gross_raw", { precision: 78, scale: 0 }).notNull(),
+    feeBps: integer("fee_bps").notNull(),
+    resourceHash: varchar("resource_hash", { length: 66 }).notNull(),
+    policyHash: varchar("policy_hash", { length: 66 }).notNull(),
+    transactionHash: varchar("transaction_hash", { length: 66 }),
+    transactionChainId: numeric("transaction_chain_id", { precision: 78, scale: 0 }),
+    relayerAddress: varchar("relayer_address", { length: 42 }),
+    relayerNonce: numeric("relayer_nonce", { precision: 78, scale: 0 }),
+    transactionPlan: jsonb("transaction_plan").$type<Record<string, unknown>>(),
+    gasCostRaw: numeric("gas_cost_raw", { precision: 78, scale: 0 }),
+    totalFeeReserveRaw: numeric("total_fee_reserve_raw", { precision: 78, scale: 0 }),
+    actualL2FeeRaw: numeric("actual_l2_fee_raw", { precision: 78, scale: 0 }),
+    actualL1FeeRaw: numeric("actual_l1_fee_raw", { precision: 78, scale: 0 }),
+    actualOperatorFeeRaw: numeric("actual_operator_fee_raw", { precision: 78, scale: 0 }),
+    actualTotalFeeRaw: numeric("actual_total_fee_raw", { precision: 78, scale: 0 }),
+    encryptedSignedTransaction: varchar("encrypted_signed_transaction", { length: 16384 }),
+    receiptBlockNumber: numeric("receipt_block_number", { precision: 78, scale: 0 }),
+    receiptBlockHash: varchar("receipt_block_hash", { length: 66 }),
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    safeErrorCode: varchar("safe_error_code", { length: 100 }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    preparedAt: timestamp("prepared_at", { withTimezone: true }),
+    submittedAt: timestamp("submitted_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("x402_fee_split_settlements_fingerprint_unique").on(t.fingerprint),
+    uniqueIndex("x402_fee_split_settlements_tx_hash_unique")
+      .on(t.transactionHash)
+      .where(sql`${t.transactionHash} is not null`),
+    uniqueIndex("x402_fee_split_settlements_relayer_nonce_unique")
+      .on(t.transactionChainId, t.relayerAddress, t.relayerNonce)
+      .where(sql`${t.relayerNonce} is not null`),
+    index("x402_fee_split_settlements_relayer_active_idx")
+      .on(t.transactionChainId, t.relayerAddress, t.status)
+      .where(sql`${t.transactionHash} is not null`),
+    index("x402_fee_split_settlements_status_updated_idx").on(t.status, t.updatedAt),
+    index("x402_fee_split_settlements_network_created_idx").on(t.network, t.createdAt),
+    check(
+      "x402_fee_split_settlements_status_check",
+      sql`${t.status} in ('reserved', 'prepared', 'submitted', 'confirmed', 'failed', 'unknown')`,
+    ),
+    check(
+      "x402_fee_split_settlements_outbox_version_check",
+      sql`${t.outboxVersion} is null or ${t.outboxVersion} = 1`,
+    ),
+    check(
+      "x402_fee_split_settlements_fingerprint_check",
+      sql`${t.fingerprint} ~ '^[a-fA-F0-9]{64}$' and ${t.requestHash} ~ '^[a-fA-F0-9]{64}$'`,
+    ),
+    check(
+      "x402_fee_split_settlements_address_check",
+      sql`${t.payerAddress} ~ '^0x[a-fA-F0-9]{40}$' and ${t.sellerAddress} ~ '^0x[a-fA-F0-9]{40}$' and ${t.feeRecipientAddress} ~ '^0x[a-fA-F0-9]{40}$' and ${t.tokenAddress} ~ '^0x[a-fA-F0-9]{40}$' and ${t.splitterAddress} ~ '^0x[a-fA-F0-9]{40}$'`,
+    ),
+    check(
+      "x402_fee_split_settlements_hash_check",
+      sql`${t.quoteId} ~ '^0x[a-fA-F0-9]{64}$' and ${t.resourceHash} ~ '^0x[a-fA-F0-9]{64}$' and ${t.policyHash} ~ '^0x[a-fA-F0-9]{64}$' and (${t.transactionHash} is null or ${t.transactionHash} ~ '^0x[a-fA-F0-9]{64}$')`,
+    ),
+    check(
+      "x402_fee_split_settlements_amount_check",
+      sql`${t.grossRaw} > 0 and ${t.feeBps} between 0 and 10000`,
+    ),
+    check(
+      "x402_fee_split_settlements_gas_cost_check",
+      sql`${t.gasCostRaw} is null or ${t.gasCostRaw} >= 0`,
+    ),
+    check(
+      "x402_fee_split_settlements_total_fee_reserve_check",
+      sql`${t.totalFeeReserveRaw} is null or ${t.totalFeeReserveRaw} > 0`,
+    ),
+    check(
+      "x402_fee_split_settlements_actual_fee_components_check",
+      sql`(${t.actualL2FeeRaw} is null and ${t.actualL1FeeRaw} is null and ${t.actualOperatorFeeRaw} is null and ${t.actualTotalFeeRaw} is null) or (${t.actualL2FeeRaw} > 0 and ${t.actualL1FeeRaw} >= 0 and ${t.actualOperatorFeeRaw} >= 0 and ${t.actualTotalFeeRaw} > 0 and ${t.actualTotalFeeRaw} = ${t.actualL2FeeRaw} + ${t.actualL1FeeRaw} + ${t.actualOperatorFeeRaw})`,
+    ),
+    check(
+      "x402_fee_split_settlements_receipt_check",
+      sql`(${t.receiptBlockNumber} is null or ${t.receiptBlockNumber} >= 0) and (${t.receiptBlockHash} is null or ${t.receiptBlockHash} ~ '^0x[a-fA-F0-9]{64}$')`,
+    ),
+    check(
+      "x402_fee_split_settlements_relayer_plan_check",
+      sql`(${t.transactionChainId} is null or ${t.transactionChainId} > 0) and (${t.relayerAddress} is null or ${t.relayerAddress} ~ '^0x[a-fA-F0-9]{40}$') and (${t.relayerNonce} is null or ${t.relayerNonce} >= 0) and (${t.outboxVersion} <> 1 or ${t.transactionHash} is null or (${t.transactionChainId} is not null and ${t.relayerAddress} is not null and ${t.relayerNonce} is not null and ${t.transactionPlan} is not null))`,
+    ),
+    check(
+      "x402_fee_split_settlements_prepared_outbox_check",
+      sql`${t.status} <> 'prepared' or (${t.outboxVersion} = 1 and ${t.transactionHash} is not null and ${t.encryptedSignedTransaction} is not null and ${t.preparedAt} is not null)`,
+    ),
+  ],
+);
+
+export const x402FeeSplitReconciliationLeases = pgTable(
+  "x402_fee_split_reconciliation_leases",
+  {
+    leaseKey: varchar("lease_key", { length: 32 }).primaryKey(),
+    ownerToken: uuid("owner_token").notNull(),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check(
+      "x402_fee_split_reconciliation_leases_singleton_key_check",
+      sql`${t.leaseKey} = 'global'`,
+    ),
+  ],
+);
