@@ -17,7 +17,6 @@ function Code({ children, lang = "bash" }: { children: string; lang?: string }) 
 }
 
 export const metadata = makeSeoMetadata("docs", "ru");
-export const revalidate = 0;
 export default function DocsPageRU() {
   return (
     <div className="min-h-screen">
@@ -69,10 +68,9 @@ export default function DocsPageRU() {
               платежи (x402), реестр двойной записи и автоматический клиринг встречных денежных
               потоков — чтобы агенты могли платить за ресурсы без счетов, сессий и ручных переводов.
             </p>
-            <div className="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
-              <p className="text-sm text-blue-900">
-                <b>Новое:</b> x402-платежи теперь работают. Ваши агенты могут платить за API-вызовы в USDC
-                одним HTTP-заголовком — без аккаунтов, без регистрации, без KYC.
+            <div className="mt-6 p-4 bg-amber-50 border border-amber-300 rounded-lg">
+              <p className="text-sm text-amber-950">
+                <b>Статус сервиса:</b> размещённые платные x402-расчёты сейчас недоступны. Не подписывайте и не отправляйте production-платёж; перед оплатой проверьте актуальный статус в документации.
               </p>
             </div>
           </section>

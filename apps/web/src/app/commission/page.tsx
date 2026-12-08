@@ -6,8 +6,8 @@ import PayCommissionButton from "@/components/PayCommissionButton";
 import CopyButton from "@/components/CopyButton";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
-const NETTHOUSE_FEE_ADDRESS =
-  process.env.NEXT_PUBLIC_FEE_ADDRESS ?? "0x695B93A45e996A6bc8fee792503ee49c9a89B23d";
+const SELLER_ADDRESS = "0xdfDBEa4286001cc3D234eAa2117b9036a8D4Ca3a";
+const NETTHOUSE_FEE_ADDRESS = "0xD4Df4b9106D6f61555ecDC757afA83dc099A4Eaa";
 
 type CommissionTx = {
   id: string;
@@ -41,7 +41,7 @@ export default async function CommissionPage() {
 
   const orgs = await getOrgsForUser();
   const currentOrg = await getCurrentOrg(orgs);
-  const sellerAddress = "0x9CeceD626E30b60AaFDe7DFa65b6B4BD4c674a64";
+  const sellerAddress = SELLER_ADDRESS;
   const token = await getToken();
   const res = currentOrg && token
     ? await fetch(`${API_URL}/commission/${sellerAddress}?orgId=${encodeURIComponent(currentOrg.id)}`, {

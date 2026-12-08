@@ -1,8 +1,5 @@
 ﻿import { makeSeoMetadata } from "@/lib/seo-metadata";
 
-export const dynamic = "force-dynamic";
-export const revalidate = 0;
-
 export const metadata = makeSeoMetadata("home", "ru");
 
 export default function HomePageRU() {
@@ -37,9 +34,9 @@ export default function HomePageRU() {
 
       <main>
         <section className="max-w-6xl mx-auto px-6 py-24 text-center">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-100 text-xs font-medium text-slate-700 mb-6">
-            <span className="w-2 h-2 rounded-full bg-green-500"></span>
-            Работает на netthouse.com
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-100 text-xs font-medium text-amber-900 mb-6">
+            <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+            Сайт работает · платные x402-платежи недоступны
           </div>
           <h1 className="text-5xl md:text-6xl font-bold tracking-tight max-w-4xl mx-auto leading-tight">
             Платёжная инфраструктура
@@ -47,7 +44,7 @@ export default function HomePageRU() {
             <span className="text-slate-400">для AI-агентов</span>
           </h1>
           <p className="mt-8 text-xl text-slate-600 max-w-2xl mx-auto leading-relaxed">
-            Двойная запись, HTTP-native платежи (x402) и автоматический клиринг. Ваши агенты платят, получают и сводят остатки — вы не переводите ни цента.
+            Изучите реестр двойной записи и HTTP-native сценарии x402 для AI-агентов. Платные x402-расчёты сейчас недоступны; перед попыткой оплаты проверьте статус в документации.
           </p>
           <div className="mt-10 flex gap-4 justify-center flex-wrap">
             <a
