@@ -52,7 +52,7 @@ export default function HomePage() {
           </p>
           <div className="mt-10 flex gap-4 justify-center flex-wrap">
             <a
-              href="https://app.netthouse.com"
+              href="https://app.netthouse.com/sign-in?lang=en"
               className="px-6 py-3 bg-slate-900 text-white rounded-lg font-medium hover:bg-slate-800 shadow-sm"
             >
               Open dashboard →
@@ -190,7 +190,7 @@ export default function HomePage() {
               Review the current x402 status in the docs before attempting a payment. No live x402 settlement is available right now.
             </p>
             <a
-              href="https://app.netthouse.com"
+              href="https://app.netthouse.com/sign-up?lang=en"
               className="inline-block px-8 py-3 bg-slate-900 text-white rounded-lg font-medium hover:bg-slate-800"
             >
               Create your organization →
@@ -227,7 +227,7 @@ export default function HomePage() {
   title="Resources"
   links={[
     { label: "GitHub", href: "https://github.com/netthouse" },
-    { label: "Dashboard", href: "https://app.netthouse.com" },
+    { label: "Dashboard", href: "https://app.netthouse.com/sign-in?lang=en" },
   ]}
 />
 <FooterCol

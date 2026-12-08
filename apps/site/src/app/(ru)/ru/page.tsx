@@ -48,7 +48,7 @@ export default function HomePageRU() {
           </p>
           <div className="mt-10 flex gap-4 justify-center flex-wrap">
             <a
-              href="https://app.netthouse.com"
+              href="https://app.netthouse.com/sign-in?lang=ru"
               className="px-6 py-3 bg-slate-900 text-white rounded-lg font-medium hover:bg-slate-800 shadow-sm"
             >
               Открыть дашборд →
@@ -181,7 +181,7 @@ export default function HomePageRU() {
               Без карты. Без звонка менеджеру. Зарегистрируйтесь, создайте организацию и проведите первую транзакцию.
             </p>
             <a
-              href="https://app.netthouse.com"
+              href="https://app.netthouse.com/sign-up?lang=ru"
               className="inline-block px-8 py-3 bg-slate-900 text-white rounded-lg font-medium hover:bg-slate-800"
             >
               Создать организацию →
@@ -217,7 +217,7 @@ export default function HomePageRU() {
   title="Ресурсы"
   links={[
     { label: "GitHub", href: "https://github.com/netthouse" },
-    { label: "Дашборд", href: "https://app.netthouse.com" },
+    { label: "Дашборд", href: "https://app.netthouse.com/sign-in?lang=ru" },
   ]}
 />
 <FooterCol
