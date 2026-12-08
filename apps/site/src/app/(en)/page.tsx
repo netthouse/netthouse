@@ -38,7 +38,7 @@ export default function HomePage() {
         <section className="max-w-6xl mx-auto px-6 py-24 text-center">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-100 text-xs font-medium text-amber-900 mb-6">
             <span className="w-2 h-2 rounded-full bg-amber-500"></span>
-            Developer preview · x402 settlement currently unavailable
+            Site is live · paid x402 payments unavailable
           </div>
           <h1 className="text-5xl md:text-6xl font-bold tracking-tight max-w-4xl mx-auto leading-tight">
             Payment infrastructure
