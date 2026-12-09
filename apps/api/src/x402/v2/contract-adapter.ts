@@ -101,6 +101,7 @@ export interface FeeSplitChainClient {
   getActualBaseFeeBreakdown?(receipt: SplitterReceipt): Promise<FeeSplitActualFeeBreakdown>;
   getCurrentBlockNumber(): Promise<bigint>;
   getBlockHash(blockNumber: bigint): Promise<Hex | null>;
+  getFinalizedBlockNumber?(): Promise<bigint>;
 }
 
 export interface ViemFeeSplitClients {
@@ -119,6 +120,7 @@ interface ViemPublicPort {
   getChainId(): Promise<number>;
   getBlockNumber(args?: { cacheTime?: number }): Promise<bigint>;
   getBlock(args: { blockNumber: bigint }): Promise<{ hash: Hex } | null>;
+  getBlock(args: { blockTag: "finalized" }): Promise<{ number: bigint | null; hash?: Hex } | null>;
 }
 
 interface ViemWalletPort {
@@ -178,6 +180,14 @@ export function createViemFeeSplitChainClient(
     async getBlockHash(blockNumber) {
       const block = await publicClient.getBlock({ blockNumber });
       return block?.hash ?? null;
+    },
+    async getFinalizedBlockNumber() {
+      const block = await publicClient.getBlock({ blockTag: "finalized" });
+      if (!block || typeof block.number !== "bigint" || block.number < 0n ||
+        typeof block.hash !== "string" || !/^0x[a-f0-9]{64}$/i.test(block.hash)) {
+        throw new Error("Base finalized block number is unavailable");
+      }
+      return block.number;
     },
     async getActualBaseFeeBreakdown(receipt) {
       if (receipt.blockNumber === undefined || receipt.gasUsed === undefined ||
@@ -276,7 +286,7 @@ export function createViemFeeSplitChainClient(
   };
 }
 
-function pendingResponse(call: FeeSplitCall, transaction: Hex): SettleResponse {
+function pendingResponse(call: FeeSplitCall, transaction: Hex | ""): SettleResponse {
   return {
     success: false,
     errorReason: "settlement_pending",
@@ -361,6 +371,7 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
     private readonly receiptTimeoutMs = 15_000,
     private readonly confirmationsRequired = 1,
     private readonly finalityTimeoutMs = receiptTimeoutMs,
+    private readonly requireBaseFinalizedBlock = false,
   ) {
     if (!Number.isSafeInteger(receiptTimeoutMs) || receiptTimeoutMs < 1) {
       throw new TypeError("Invalid splitter receipt timeout");
@@ -530,9 +541,15 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
       return terminalFailure(call, record.transaction, "settlement_state_inconsistent");
     }
     if (record.status === "confirmed") {
+      if (this.requiresBaseTerminalRevalidation(call)) {
+        return this.revalidateCachedTerminal(call, record, "confirmed");
+      }
       return record.transaction ? this.successResponse(call, record.transaction) : unknownSubmissionResponse(call);
     }
     if (record.status === "failed") {
+      if (this.requiresBaseTerminalRevalidation(call)) {
+        return this.revalidateCachedTerminal(call, record, "failed");
+      }
       return record.result ?? terminalFailure(call, record.transaction ?? "", "settlement_failed");
     }
     if (!record.transaction && record.outboxVersion === 1 && record.status === "reserved") {
@@ -540,6 +557,54 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
     }
     if (!record.transaction) return record.result ?? unknownSubmissionResponse(call);
     return this.reconcile(call, fingerprint, requestHash, record.transaction, record, record.status === "prepared");
+  }
+
+  private requiresBaseTerminalRevalidation(call: FeeSplitCall): boolean {
+    return this.requireBaseFinalizedBlock && call.network === "eip155:8453";
+  }
+
+  private async revalidateCachedTerminal(
+    call: FeeSplitCall,
+    record: FeeSplitSettlementRecord,
+    terminalStatus: "confirmed" | "failed",
+  ): Promise<SettleResponse> {
+    const transaction = record.transaction;
+    if (!transaction) return pendingResponse(call, "");
+    const receiptBlockNumber = record.receiptBlockNumber;
+    const receiptBlockHash = record.receiptBlockHash;
+    if (!receiptBlockNumber || !/^(0|[1-9][0-9]*)$/.test(receiptBlockNumber) ||
+      typeof receiptBlockHash !== "string" || !/^0x[a-f0-9]{64}$/i.test(receiptBlockHash)) {
+      return pendingResponse(call, transaction);
+    }
+
+    let receipt: SplitterReceipt | null;
+    try {
+      receipt = await this.chain.waitForReceipt(transaction, this.receiptTimeoutMs);
+    } catch {
+      return pendingResponse(call, transaction);
+    }
+    if (!receipt || receipt.blockNumber === undefined || receipt.blockHash === undefined ||
+      receipt.blockNumber.toString() !== receiptBlockNumber ||
+      receipt.blockHash.toLowerCase() !== receiptBlockHash.toLowerCase()) {
+      return pendingResponse(call, transaction);
+    }
+
+    const finality = await verifyFeeSplitReceiptFinality({
+      reader: this.chain,
+      receipt,
+      confirmationsRequired: this.confirmationsRequired,
+      timeoutMs: this.finalityTimeoutMs,
+      requireFinalizedBlock: true,
+    });
+    if (finality.status !== "finalized") return pendingResponse(call, transaction);
+
+    const observedSuccess = receipt.status === "success" &&
+      hasExpectedPaymentSplit(receipt.logs, call, this.splitterAddress);
+    if (terminalStatus === "confirmed") {
+      return observedSuccess ? this.successResponse(call, transaction) : pendingResponse(call, transaction);
+    }
+    if (observedSuccess) return pendingResponse(call, transaction);
+    return record.result ?? terminalFailure(call, transaction, "settlement_failed");
   }
 
   private async reconcile(
@@ -610,6 +675,7 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
       receipt,
       confirmationsRequired: this.confirmationsRequired,
       timeoutMs: this.finalityTimeoutMs,
+      requireFinalizedBlock: this.requireBaseFinalizedBlock,
     });
     if (finality.status !== "finalized") return pendingResponse(call, transaction);
     let actualFeeBreakdown: FeeSplitActualFeeBreakdown | undefined;

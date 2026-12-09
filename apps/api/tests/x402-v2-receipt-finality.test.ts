@@ -9,10 +9,12 @@ const RECEIPT = { blockNumber: 123n, blockHash: CANONICAL_HASH };
 function makeReader(overrides: {
   getCurrentBlockNumber?: () => Promise<bigint>;
   getBlockHash?: (blockNumber: bigint) => Promise<Hex | null>;
+  getFinalizedBlockNumber?: () => Promise<bigint>;
 } = {}) {
   return {
     getCurrentBlockNumber: overrides.getCurrentBlockNumber ?? vi.fn().mockResolvedValue(124n),
     getBlockHash: overrides.getBlockHash ?? vi.fn().mockResolvedValue(CANONICAL_HASH),
+    getFinalizedBlockNumber: overrides.getFinalizedBlockNumber ?? vi.fn().mockResolvedValue(123n),
   };
 }
 
@@ -35,6 +37,34 @@ describe("fee-split receipt finality", () => {
     });
 
     expect(result).toEqual({ status: "finalized", confirmations: 3n });
+  });
+
+  it("keeps a canonical, sufficiently confirmed receipt pending while it is above the finalized head", async () => {
+    const result = await verifyFeeSplitReceiptFinality({
+      reader: makeReader({
+        getCurrentBlockNumber: async () => 130n,
+        getFinalizedBlockNumber: async () => 122n,
+      }),
+      receipt: RECEIPT,
+      confirmationsRequired: 3,
+      requireFinalizedBlock: true,
+    });
+
+    expect(result).toEqual({ status: "awaiting_confirmations", confirmations: 8n });
+  });
+
+  it.each([123n, 124n])("finalizes a canonical receipt at or below finalized height %s", async (finalizedHead) => {
+    const result = await verifyFeeSplitReceiptFinality({
+      reader: makeReader({
+        getCurrentBlockNumber: async () => 130n,
+        getFinalizedBlockNumber: async () => finalizedHead,
+      }),
+      receipt: RECEIPT,
+      confirmationsRequired: 3,
+      requireFinalizedBlock: true,
+    });
+
+    expect(result).toEqual({ status: "finalized", confirmations: 8n });
   });
 
   it("detects a reorg by comparing the receipt block hash with the canonical hash", async () => {
@@ -75,6 +105,26 @@ describe("fee-split receipt finality", () => {
     });
 
     expect(missingBlock).toEqual({ status: "provider_error" });
+    expect(providerFailure).toEqual({ status: "provider_error" });
+  });
+
+  it("fails closed when a required finalized-block reader is missing or errors", async () => {
+    const missingReader = makeReader();
+    delete (missingReader as { getFinalizedBlockNumber?: () => Promise<bigint> }).getFinalizedBlockNumber;
+    const missing = await verifyFeeSplitReceiptFinality({
+      reader: missingReader,
+      receipt: RECEIPT,
+      confirmationsRequired: 1,
+      requireFinalizedBlock: true,
+    });
+    const providerFailure = await verifyFeeSplitReceiptFinality({
+      reader: makeReader({ getFinalizedBlockNumber: async () => { throw new Error("finalized tag unavailable"); } }),
+      receipt: RECEIPT,
+      confirmationsRequired: 1,
+      requireFinalizedBlock: true,
+    });
+
+    expect(missing).toEqual({ status: "provider_error" });
     expect(providerFailure).toEqual({ status: "provider_error" });
   });
 

@@ -457,18 +457,35 @@ export function createFeeSplitSettlementDbStore(
 
     async listReconciliationCandidates(limit) {
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new TypeError("Invalid reconciliation batch size");
-      const found = await rows(sqlClient,
-        `SELECT ${SELECT_COLUMNS}
-           FROM x402_fee_split_settlements
-          WHERE status IN ('reserved', 'prepared', 'submitted', 'unknown')
-          ORDER BY CASE WHEN transaction_hash IS NOT NULL THEN 0 ELSE 1 END, updated_at ASC
-          LIMIT $1`,
-        [limit],
-      );
-      return found.flatMap((row) => {
+      const terminalLimit = Math.max(1, Math.ceil(limit / 10));
+      const [terminalRows, pendingRows] = await Promise.all([
+        rows(sqlClient,
+          `SELECT ${SELECT_COLUMNS}
+             FROM x402_fee_split_settlements
+            WHERE status IN ('confirmed', 'failed') AND receipt_block_hash IS NOT NULL
+              AND updated_at < now() - interval '1 minute'
+            ORDER BY updated_at ASC
+            LIMIT $1`,
+          [terminalLimit],
+        ),
+        rows(sqlClient,
+          `SELECT ${SELECT_COLUMNS}
+             FROM x402_fee_split_settlements
+            WHERE status IN ('reserved', 'prepared', 'submitted', 'unknown')
+            ORDER BY CASE WHEN transaction_hash IS NOT NULL THEN 0 ELSE 1 END, updated_at ASC
+            LIMIT $1`,
+          [limit],
+        ),
+      ]);
+      const terminals = terminalRows.flatMap((row) => {
         const record = mapRecord(row);
         return record ? [record] : [];
       });
+      const pending = pendingRows.flatMap((row) => {
+        const record = mapRecord(row);
+        return record ? [record] : [];
+      });
+      return [...pending.slice(0, limit - terminals.length), ...terminals];
     },
 
     async touchPending(input) {
@@ -489,6 +506,59 @@ export function createFeeSplitSettlementDbStore(
       return sqlClient.begin(async (transaction) => {
         if (!await hasLiveReconciliationLease(transaction, ownerToken)) return false;
         return update(transaction);
+      });
+    },
+
+    async touchTerminalAudit(input) {
+      if (!HASH_64.test(input.fingerprint) || !HASH_64.test(input.requestHash) ||
+        !validTransaction(input.transaction) || !RAW_UINT.test(input.receiptBlockNumber) ||
+        !HASH_32.test(input.receiptBlockHash)) return false;
+      const ownerToken = input.reconciliationLeaseOwnerToken;
+      if (ownerToken === undefined) return false;
+      return sqlClient.begin(async (transaction) => {
+        if (!await hasLiveReconciliationLease(transaction, ownerToken)) return false;
+        const updated = await rows(transaction,
+          `UPDATE x402_fee_split_settlements
+              SET updated_at = now()
+            WHERE fingerprint = $1 AND request_hash = $2 AND transaction_hash = $3
+              AND status IN ('confirmed', 'failed')
+              AND receipt_block_number = $4::numeric AND receipt_block_hash = $5
+            RETURNING id`,
+          [input.fingerprint.toLowerCase(), input.requestHash.toLowerCase(), input.transaction.toLowerCase(),
+            input.receiptBlockNumber, input.receiptBlockHash.toLowerCase()],
+        );
+        return updated.length === 1;
+      });
+    },
+
+    async markTerminalReviewRequired(input) {
+      if (!HASH_64.test(input.fingerprint) || !HASH_64.test(input.requestHash) ||
+        !validTransaction(input.transaction) || !RAW_UINT.test(input.receiptBlockNumber) ||
+        !HASH_32.test(input.receiptBlockHash)) return false;
+      const ownerToken = input.reconciliationLeaseOwnerToken;
+      if (ownerToken === undefined) return false;
+      return sqlClient.begin(async (transaction) => {
+        if (!await hasLiveReconciliationLease(transaction, ownerToken)) return false;
+        const updated = await rows(transaction,
+          `UPDATE x402_fee_split_settlements
+              SET status = 'unknown',
+                  result = jsonb_build_object(
+                    'success', false,
+                    'transaction', transaction_hash,
+                    'network', network,
+                    'errorReason', 'settlement_finality_violation',
+                    'errorMessage', 'Settlement could not be verified'
+                  ),
+                  safe_error_code = 'settlement_finality_violation',
+                  updated_at = now(), completed_at = NULL
+            WHERE fingerprint = $1 AND request_hash = $2 AND transaction_hash = $3
+              AND status IN ('confirmed', 'failed')
+              AND receipt_block_number = $4::numeric AND receipt_block_hash = $5
+            RETURNING id`,
+          [input.fingerprint.toLowerCase(), input.requestHash.toLowerCase(), input.transaction.toLowerCase(),
+            input.receiptBlockNumber, input.receiptBlockHash.toLowerCase()],
+        );
+        return updated.length === 1;
       });
     },
 

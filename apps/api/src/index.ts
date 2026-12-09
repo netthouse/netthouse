@@ -232,6 +232,7 @@ if (productionX402V2) {
     15_000,
     productionX402V2.confirmationsRequired,
     productionX402V2.finalityTimeoutMs,
+    true,
   );
   const { startFeeSplitReconciliationWorker } = await import("./x402/v2/reconciliation-worker.js");
   const reconciliationWorker = startFeeSplitReconciliationWorker({
@@ -241,6 +242,7 @@ if (productionX402V2) {
     transactionCipher,
     splitterAddress: productionX402V2.splitter,
     confirmationsRequired: productionX402V2.confirmationsRequired,
+    requireBaseFinalizedBlock: true,
     finalityTimeoutMs: productionX402V2.finalityTimeoutMs,
     onError: () => server.log.error("Production x402 fee-split reconciliation failed"),
   });

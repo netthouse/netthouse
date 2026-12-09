@@ -57,6 +57,7 @@ export interface ProductionX402V2Config {
 
 export interface ProductionX402V2ChainReader {
   getChainId(): Promise<number>;
+  getBlock(args: { blockTag: "finalized" }): Promise<{ number: bigint | null; hash: Hex | null } | null>;
   getBytecode(args: { address: Address }): Promise<Hex | undefined>;
   readContract(args: {
     address: Address;
@@ -353,6 +354,17 @@ export async function assertProductionX402V2OnchainReady(
   }
   if (chainId !== config.chainId) {
     throw new Error(`Production x402 requires Base Mainnet chain ID ${config.chainId}`);
+  }
+
+  let finalizedBlock: { number: bigint | null; hash: Hex | null } | null;
+  try {
+    finalizedBlock = await reader.getBlock({ blockTag: "finalized" });
+  } catch {
+    throw new Error("Production x402 startup check failed: Base finalized block tag is unavailable");
+  }
+  if (!finalizedBlock || typeof finalizedBlock.number !== "bigint" || finalizedBlock.number < 0n ||
+    typeof finalizedBlock.hash !== "string" || !HASH_PATTERN.test(finalizedBlock.hash)) {
+    throw new Error("Production x402 startup check failed: Base finalized block tag is invalid");
   }
 
   let tokenCode: Hex | undefined;

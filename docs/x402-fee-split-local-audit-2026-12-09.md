@@ -1,52 +1,62 @@
 # Локальный аудит x402 Base Mainnet и fee splitter — 9 декабря 2026
 
-**Вывод:** x402 v2 и fee splitter ещё не готовы к платному Production. В локальной копии устранены четыре выявленных дефекта: self-seller, частичный `NULL` в actual-fee полях, устаревший lease-owner при reconciliation записи и запуск платного маршрута без схемы БД. Эти исправления не входят в опубликованный PR #19 и пока не запушены. Production-переключатель не включался, Mainnet splitter не развёртывался.
+**Вывод:** PR #19 открыт и не слит; Production остаётся выключенным. После последнего push зелёные GitHub checks относятся к head `df2a687`. В отдельной локальной копии реализованы Base `finalized` gating и повторные проверки terminal settlement. Изменения прошли локальные проверки, но ещё не запушены.
 
 ## Состояние PR и Production
 
-PR #19 открыт от `work/x402-fee-split-main-ready-569568c` в `main`. Его опубликованный head — `7dea6d80e8cccfae1f3bfd4500ff9e06a74f085f`, base — `ade65d69a27da1f7ca5580e900638612230cb758`. На опубликованном PR зелёные CI и два Vercel Preview, но review отсутствует. GitHub Actions запускает lint и TypeScript typecheck, не Foundry tests. PR не слит. [1]
+PR #19 открыт от `work/x402-fee-split-main-ready-569568c` в `main`. Head — `df2a68741ad5e68f2fa77fcf1b7e97586afdf690`, base — `ade65d69a27da1f7ca5580e900638612230cb758`. На этом head успешны GitHub Actions `lint-and-build` и Vercel Preview checks. Formal review отсутствует. PR открыт и mergeable. [1]
 
-На предоставленном экране Render API service `netthouse-api` работал с ветки `main` на commit `ade65d6`. В переменных показаны старые `X402_NETWORK`, `X402_PRIVATE_KEY`, `X402_SELLER_ADDRESS`; `X402_V2_PRODUCTION_ENABLED` не показан. Новый v2 код пока не в `main`; его Production-конфигурация активируется только при точном значении `true`. Render не менялся, значения секретов не раскрывались.
+На ранее предоставленном экране Render API `netthouse-api` был на ветке `main`, commit `ade65d6`. В списке были старые переменные `X402_NETWORK`, `X402_PRIVATE_KEY` и `X402_SELLER_ADDRESS`; `X402_V2_PRODUCTION_ENABLED` не отображался. Render не менялся. Production flag не включался.
 
-Локальный follow-up включает только x402 v2/fee-split код и эти audit-файлы. В дереве остаются отдельные изменения сайта и сгенерированные артефакты; они не включены в follow-up. Никаких коммитов, push, merge, Render/Neon изменений, Production-миграций, платежей или Mainnet-транзакций не было.
+Текущие незапушенные изменения затрагивают только x402 v2 code/tests и audit-файлы. Никаких коммитов или push после head `df2a687`, merge, Render/Neon изменений, Production миграций, платежей или Mainnet-транзакций не было.
 
-## Что исправлено локально
+## Локально закрытые дефекты
 
-Контракт теперь отклоняет seller, равный splitter, и fee recipient, равный splitter. Это закрывает конфигурацию, при которой seller share мог навсегда остаться на контракте. Foundry тесты также проверяют точную границу `validAfter`.
+Контракт отклоняет seller, равный splitter, и fee recipient, равный splitter. Foundry тесты проверяют self-address и точную границу `validAfter`.
 
-Миграция 0019 теперь разрешает только два состояния actual-fee колонок: все четыре `NULL` или все четыре заполнены валидными значениями. PostgreSQL integration тест проверяет оба допустимых состояния и отклоняет частичный `NULL`.
+Миграция 0019 разрешает только два состояния actual-fee колонок: все четыре `NULL` или все четыре заполнены и согласованы. PostgreSQL regression test отклоняет частичные значения.
 
-Reconciliation worker передаёт UUID lease-owner token каждой записи settlement. PostgreSQL store блокирует строку глобального lease и проверяет владельца и срок lease в той же транзакции, что и `touchPending`, `markSubmitted`, `markNonceConflict` или `finalize`. Интеграционный тест подтверждает, что старый владелец не может финализировать запись после передачи lease новому worker.
+Reconciliation worker передаёт UUID lease-owner каждой записи. Store блокирует строку глобального lease и проверяет владельца и expiry в одной транзакции с мутацией settlement. Stale worker не может финализировать строку после передачи lease новому владельцу.
 
-При включённой Production-конфигурации startup теперь проверяет через read-only `information_schema`, что присутствуют таблицы и колонки миграций 0015–0019. Проверка выполняется до настройки Production store, on-chain readiness и регистрации платного маршрута. При неполной схеме процесс завершается с безопасной общей ошибкой. Тесты этого gate используют mocks; удалённая БД не подключалась.
+Production startup проверяет через read-only `information_schema`, что присутствуют обязательные таблицы и колонки миграций 0015–0019. При неполной схеме процесс завершается до настройки Production store и регистрации платного маршрута.
 
-## Проверки
+Production settlement ждёт Base `finalized` block tag и настроенное число L2 confirmations. Startup завершается ошибкой, если RPC не возвращает валидный finalized block. Runtime также проверяет номер и hash этого блока при каждом чтении. Локальный Anvil остаётся на обычной confirmation-проверке. Base описывает три стадии L2 finality: включение в L2, публикация batch в Ethereum и финальность batch на L1. Последняя занимает примерно 20 минут или 64 L1 blocks. Окно 5 дней относится к withdrawal с Base на Ethereum, не к обычному Base-платежу. [2] [5]
 
-Итоговый локальный прогон после объединения всех исправлений:
+Reconciliation периодически перепроверяет terminal `confirmed`/`failed` записи с сохранёнными receipt hashes. Она сверяет текущий canonical block hash, receipt location и finality. При несовпадении переводит запись в `unknown` для ручного разбора и не пересылает транзакцию. Мутации fenced текущим lease-owner. Каждый batch гарантирует место хотя бы для одного просроченного terminal audit; обычно резервируется до 10% batch. Остальные места занимают unresolved записи.
 
-- API typecheck прошёл; unit suite — **324 passed, 1 skipped**.
-- Временная PostgreSQL на loopback — **13/13 passed**, включая stale-owner fencing, частичные actual-fee значения, concurrent reservations и восстановление outbox.
+Production retry больше не возвращает сохранённый `success` для Base settlement без проверки текущего receipt, совпадения сохранённого block number/hash и finalized head. При отсутствии доказательства возвращается pending без broadcast. Это также защищает строки, финализированные предыдущей версией кода.
+
+Два независимых внутренних read-only review нашли три medium issues: starvation terminal audits, cached success до Base finality и неполную проверку hash у finalized RPC ответа. Все три исправлены и покрыты regression tests. Внешний аудит смарт-контракта остаётся отдельной задачей.
+
+## Проверки объединённого локального дерева
+
+- API typecheck прошёл; полный unit suite — **332 passed, 1 skipped**.
+- Временная loopback PostgreSQL integration — **14/14 passed**, включая честное распределение terminal audit batch, stale lease, partial actual-fee rejection, concurrency и восстановление outbox.
+- Anvil HTTP-to-contract E2E на loopback chain `31337` — **1/1 passed**. Тест проверил x402 payment, on-chain split, восстановление после перезапуска и replay без второй транзакции.
 - `drizzle-kit check` и `git diff --check` прошли.
+- API lint завершился без ошибок; всего выдал **75 warnings**.
 - `forge fmt --check` прошёл; Foundry tests — **30/30 passed**; `forge build --offline` прошёл.
-- Foundry build продолжает выдавать статические предупреждения по external-call/reentrancy, `ecrecover`, timestamp, порядку событий и округлению. Независимый security audit не проводился.
+- Foundry build продолжает выдавать статические предупреждения по внешним вызовам/reentrancy, `ecrecover`, timestamp, порядку событий и округлению. Независимый аудит Solidity не выполнен.
 
-CI PR #19 не проверяет Solidity. Локальные Foundry результаты относятся к незапушенному follow-up дереву и не являются CI-статусом PR.
+Эти результаты относятся к незапушенным локальным изменениям после `df2a687`; GitHub CI пока их не проверял.
 
-## Оставшиеся Production blockers
+## Что ещё блокирует Production
 
-1. Сначала нужно перенести локальный follow-up в PR #19, запустить проверки на точном PR head и пройти code review. До этого опубликованный PR не содержит перечисленных исправлений.
-2. Терминальные settlement со статусом `confirmed` или `failed` не перечитываются после finality. Reconciliation выбирает только `reserved`, `prepared`, `submitted` и `unknown`. Политика поздней reorg, мониторинг уже завершённых hash и действия при откате состояния не реализованы.
-3. All-in caps ограничивают оценку L2/L1/operator комиссии до broadcast, а не абсолютный фактический расход. L1 и operator fee могут измениться до включения транзакции.
-4. Mainnet splitter не развёрнут и не прошёл независимую проверку адреса, constructor roles и runtime code hash. Контрактные lint warnings требуют отдельного security review.
-5. Миграции 0015–0019 не запускались на удалённой Production БД. Backup/restore/rollback rehearsal был только локальным.
-6. Render flag и новые Production-переменные не настроены. Для живого запуска ещё нужны точный RPC, splitter, ключи в secret store, финальные price/fee/finality значения, газовое финансирование relayer и pause guardian, а также владельцы alerting и pause runbook.
+1. Попросить независимый review новых локальных finality/reorg изменений, затем отправить follow-up в PR #19 и дождаться checks на новом head.
+2. Подтвердить конкретного Base RPC provider: код доверяет одному endpoint и его трактовке `finalized` block tag.
+3. All-in caps ограничивают оценку L2/L1/operator fee до broadcast, а не абсолютную фактическую комиссию.
+4. Mainnet splitter не развёрнут. Адрес, constructor roles и runtime code hash должны быть установлены и проверены; Foundry warnings требуют отдельного review.
+5. Миграции 0015–0019 не запускались на удалённой Production БД. Backup/restore/rollback был отрепетирован только на временной loopback PostgreSQL.
+6. Render flag и Production secrets не настроены. Для запуска нужны точный RPC и splitter, секреты в Render, утверждённые price/fee/finality, финансирование relayer и pause guardian, alert ownership и incident/pause runbook.
 
-Выбранные стартовые лимиты остаются `10` settlements/day, `0.00005 ETH` L2/day и `0.000005 ETH` L2/settlement, плюс `0.0001 ETH` all-in reserve/day и `0.00001 ETH` all-in reserve/settlement. Они хранятся в локальном `.env.example` и не задавались в Render.
+Выбранные лимиты остаются `10` settlements/day, `0.00005 ETH` L2/day и `0.000005 ETH` L2/settlement, плюс `0.0001 ETH` estimated all-in reserve/day и `0.00001 ETH` estimated all-in reserve/settlement. Они не задавались в Render.
 
-Base Mainnet USDC закреплён в коде как `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`. Контракт проводит атомарный fee split через EIP-3009 `receiveWithAuthorization`. [2] [3]
+Base Mainnet USDC закреплён в коде как `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`. Fee split использует EIP-3009 `receiveWithAuthorization`. [3] [4]
 
-## Источники
+## References
 
 [1]: https://github.com/netthouse/netthouse/pull/19 "Netthouse PR 19"
-[2]: https://developers.circle.com/stablecoins/usdc-contract-addresses "Circle USDC contract addresses"
-[3]: https://eips.ethereum.org/EIPS/eip-3009 "EIP-3009 transfer with authorization"
+[2]: https://docs.base.org/specifications/transactions/transaction-finality "Base transaction finality"
+[3]: https://developers.circle.com/stablecoins/usdc-contract-addresses "Circle USDC contract addresses"
+[4]: https://eips.ethereum.org/EIPS/eip-3009 "EIP-3009 transfer with authorization"
+[5]: https://docs.base.org/base-chain/api-reference/rpc-overview "Base RPC overview"

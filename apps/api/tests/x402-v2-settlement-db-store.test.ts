@@ -18,7 +18,7 @@ import {
   makeFeeQuoteEnvelope,
 } from "./fixtures/x402-v2.js";
 import type { FeeSplitCall } from "../src/x402/v2/fee-split-facilitator.js";
-import type { FeeSplitTransactionPlan } from "../src/x402/v2/settlement-store.js";
+import { InMemoryFeeSplitSettlementStore, type FeeSplitTransactionPlan } from "../src/x402/v2/settlement-store.js";
 
 const TX_HASH = `0x${"c".repeat(64)}` as Hex;
 const SETTLEMENT_ID = "11111111-1111-4111-8111-111111111111";
@@ -176,6 +176,11 @@ function makeSqlClient(options: {
           ["reserved", "prepared", "submitted", "unknown"].includes(row.status))
           ? [{ fingerprint: row.fingerprint }]
           : [];
+      }
+      if (normalized.includes("where status in ('confirmed', 'failed')") &&
+        normalized.includes("receipt_block_hash is not null")) return [];
+      if (normalized.includes("order by case when transaction_hash is not null then 0 else 1 end")) {
+        return ["reserved", "prepared", "submitted", "unknown"].includes(row.status) ? [{ ...row }] : [];
       }
       if (normalized.includes("where transaction_chain_id = $1::numeric")) return [];
       if (normalized.includes("where fingerprint = $1 and request_hash = $2")) {
@@ -532,10 +537,15 @@ describe("fee-split Postgres settlement ledger (mock SQL only)", () => {
     const candidates = await store.listReconciliationCandidates(25);
 
     expect(candidates).toHaveLength(1);
-    const scan = calls.find((entry) => entry.query.includes("status in ('reserved', 'prepared', 'submitted', 'unknown')"));
-    expect(scan?.parameters).toEqual([25]);
-    expect(scan?.query).toContain("order by case when transaction_hash is not null then 0 else 1 end, updated_at asc");
-    expect(scan?.query).not.toContain("signature");
+    const pendingScan = calls.find((entry) => entry.query.includes("status in ('reserved', 'prepared', 'submitted', 'unknown')"));
+    const terminalScan = calls.find((entry) => entry.query.includes("status in ('confirmed', 'failed')"));
+    expect(pendingScan?.parameters).toEqual([25]);
+    expect(pendingScan?.query).toContain("order by case when transaction_hash is not null then 0 else 1 end, updated_at asc");
+    expect(terminalScan?.parameters).toEqual([3]);
+    expect(terminalScan?.query).toContain("receipt_block_hash is not null");
+    expect(terminalScan?.query).toContain("order by updated_at asc");
+    expect(pendingScan?.query).not.toContain("signature");
+    expect(terminalScan?.query).not.toContain("signature");
     expect(calls.some((entry) => entry.parameters.some((value) => String(value).includes(call.buyerSignature)))).toBe(false);
   });
 
@@ -572,5 +582,68 @@ describe("fee-split Postgres settlement ledger (mock SQL only)", () => {
     const call = await makeCall();
     const { client } = makeSqlClient({ fail: true });
     expect(await createFeeSplitSettlementDbStore(client).reserve(call)).toEqual({ kind: "unavailable" });
+  });
+});
+
+describe("in-memory settlement reconciliation candidates", () => {
+  it("returns a due terminal audit despite an oversized hashless pending backlog", async () => {
+    const store = new InMemoryFeeSplitSettlementStore();
+    for (let index = 0; index < 12; index += 1) {
+      const reservation = await store.reserve(await makeCall());
+      expect(reservation.kind).toBe("reserved");
+    }
+
+    const terminalReservation = await store.reserve(await makeCall());
+    if (terminalReservation.kind !== "reserved") throw new Error("Expected a terminal candidate reservation");
+    expect((await store.markPrepared({
+      fingerprint: terminalReservation.record.fingerprint,
+      requestHash: terminalReservation.record.requestHash,
+      transaction: TX_HASH,
+      transactionPlan: makePlan(),
+      encryptedSignedTransaction: TEST_LEGACY_ENVELOPE,
+    })).kind).toBe("prepared");
+    expect(await store.markSubmitted({
+      fingerprint: terminalReservation.record.fingerprint,
+      requestHash: terminalReservation.record.requestHash,
+      transaction: TX_HASH,
+    })).toBe(true);
+    const receiptBlockHash = `0x${"d".repeat(64)}` as Hex;
+    expect(await store.finalize({
+      fingerprint: terminalReservation.record.fingerprint,
+      requestHash: terminalReservation.record.requestHash,
+      transaction: TX_HASH,
+      receiptBlockNumber: "123",
+      receiptBlockHash,
+      status: "confirmed",
+      result: { success: true, transaction: TX_HASH, network: NETWORK },
+    })).toBe(true);
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(Date.now() + 120_000);
+      const candidates = await store.listReconciliationCandidates(10);
+      expect(candidates).toHaveLength(10);
+      expect(candidates).toContainEqual(expect.objectContaining({
+        fingerprint: terminalReservation.record.fingerprint,
+        status: "confirmed",
+      }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns every pending candidate when no terminal audit is due and keeps invalid limits rejected", async () => {
+    const store = new InMemoryFeeSplitSettlementStore();
+    const fingerprints: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const reservation = await store.reserve(await makeCall());
+      if (reservation.kind !== "reserved") throw new Error("Expected a pending reservation");
+      fingerprints.push(reservation.record.fingerprint);
+    }
+
+    expect((await store.listReconciliationCandidates(10)).map((record) => record.fingerprint))
+      .toEqual(expect.arrayContaining(fingerprints));
+    await expect(store.listReconciliationCandidates(0)).rejects.toThrow("Invalid reconciliation batch size");
+    await expect(store.listReconciliationCandidates(501)).rejects.toThrow("Invalid reconciliation batch size");
   });
 });

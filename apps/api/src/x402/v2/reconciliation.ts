@@ -121,6 +121,46 @@ async function retainPendingObservation(
   }
 }
 
+async function touchTerminalAudit(
+  store: FeeSplitSettlementStore,
+  record: FeeSplitSettlementRecord,
+  reconciliationLeaseOwnerToken?: string,
+): Promise<boolean> {
+  if (!record.transaction || record.receiptBlockNumber === undefined || record.receiptBlockHash === undefined) return false;
+  try {
+    return await store.touchTerminalAudit({
+      fingerprint: record.fingerprint,
+      requestHash: record.requestHash,
+      transaction: record.transaction,
+      receiptBlockNumber: record.receiptBlockNumber,
+      receiptBlockHash: record.receiptBlockHash,
+      ...(reconciliationLeaseOwnerToken !== undefined ? { reconciliationLeaseOwnerToken } : {}),
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function markTerminalReviewRequired(
+  store: FeeSplitSettlementStore,
+  record: FeeSplitSettlementRecord,
+  reconciliationLeaseOwnerToken?: string,
+): Promise<boolean> {
+  if (!record.transaction || record.receiptBlockNumber === undefined || record.receiptBlockHash === undefined) return false;
+  try {
+    return await store.markTerminalReviewRequired({
+      fingerprint: record.fingerprint,
+      requestHash: record.requestHash,
+      transaction: record.transaction,
+      receiptBlockNumber: record.receiptBlockNumber,
+      receiptBlockHash: record.receiptBlockHash,
+      ...(reconciliationLeaseOwnerToken !== undefined ? { reconciliationLeaseOwnerToken } : {}),
+    });
+  } catch {
+    return false;
+  }
+}
+
 function nonceConflictResponse(record: FeeSplitSettlementRecord, conflictingHash: Hex): SettleResponse {
   const plan = record.transactionPlan;
   if (!plan) throw new Error("Cannot record a nonce conflict without a transaction plan");
@@ -188,6 +228,7 @@ export async function reconcileFeeSplitSettlements(input: {
   receiptTimeoutMs?: number;
   confirmationsRequired?: number;
   finalityTimeoutMs?: number;
+  requireBaseFinalizedBlock?: boolean;
   reconciliationLeaseOwnerToken?: string;
   shouldContinue?: () => boolean | Promise<boolean>;
 }): Promise<FeeSplitReconciliationSummary> {
@@ -230,6 +271,107 @@ export async function reconcileFeeSplitSettlements(input: {
     if (record.status === "reserved" && record.transaction) {
       summary.unknown += 1;
       summary.stateInconsistencies += 1;
+      continue;
+    }
+    if (record.status === "confirmed" || record.status === "failed") {
+      if (!record.transaction || record.receiptBlockNumber === undefined || !record.receiptBlockHash ||
+        !/^0x[a-f0-9]{64}$/i.test(record.transaction) ||
+        !/^(0|[1-9][0-9]*)$/.test(record.receiptBlockNumber) ||
+        !/^0x[a-f0-9]{64}$/i.test(record.receiptBlockHash)) {
+        summary.unknown += 1;
+        summary.stateInconsistencies += 1;
+        continue;
+      }
+
+      let canonicalBlockHash: Hex | null = null;
+      let canonicalVerified = false;
+      let providerError = false;
+      if (input.shouldContinue && !(await input.shouldContinue())) break candidateLoop;
+      try {
+        canonicalBlockHash = await input.chain.getBlockHash(BigInt(record.receiptBlockNumber));
+        canonicalVerified = canonicalBlockHash !== null && /^0x[a-f0-9]{64}$/i.test(canonicalBlockHash);
+        if (!canonicalVerified) providerError = true;
+      } catch {
+        providerError = true;
+      }
+
+      let receipt: SplitterReceipt | null = null;
+      if (input.shouldContinue && !(await input.shouldContinue())) break candidateLoop;
+      try {
+        receipt = await input.chain.waitForReceipt(record.transaction, timeoutMs);
+      } catch {
+        providerError = true;
+      }
+      if (input.shouldContinue && !(await input.shouldContinue())) break candidateLoop;
+
+      const canonicalMismatch = canonicalVerified &&
+        canonicalBlockHash!.toLowerCase() !== record.receiptBlockHash.toLowerCase();
+      const receiptLocationMismatch = receipt !== null && (
+        (typeof receipt.blockNumber === "bigint" && receipt.blockNumber.toString() !== record.receiptBlockNumber) ||
+        (typeof receipt.blockHash === "string" && /^0x[a-f0-9]{64}$/i.test(receipt.blockHash) &&
+          receipt.blockHash.toLowerCase() !== record.receiptBlockHash.toLowerCase())
+      );
+      if (canonicalMismatch || receiptLocationMismatch) {
+        if (input.shouldContinue && !(await input.shouldContinue())) break candidateLoop;
+        if (!await markTerminalReviewRequired(input.store, record, input.reconciliationLeaseOwnerToken)) {
+          summary.storageConflicts += 1;
+        }
+        summary.unknown += 1;
+        summary.reorgs += 1;
+        continue;
+      }
+
+      const receiptLocationVerified = receipt !== null && typeof receipt.blockNumber === "bigint" &&
+        typeof receipt.blockHash === "string" && /^0x[a-f0-9]{64}$/i.test(receipt.blockHash) &&
+        receipt.blockNumber.toString() === record.receiptBlockNumber &&
+        receipt.blockHash.toLowerCase() === record.receiptBlockHash.toLowerCase();
+      if (!canonicalVerified || !receiptLocationVerified || receipt === null) {
+        if (providerError) summary.finalityErrors += 1;
+        if (input.shouldContinue && !(await input.shouldContinue())) break candidateLoop;
+        if (!await touchTerminalAudit(input.store, record, input.reconciliationLeaseOwnerToken)) {
+          summary.storageConflicts += 1;
+        }
+        continue;
+      }
+
+      const requireBaseFinalizedBlock = input.requireBaseFinalizedBlock === true &&
+        record.snapshot.network === "eip155:8453";
+      const terminalFinality = await verifyFeeSplitReceiptFinality({
+        reader: input.chain,
+        receipt,
+        confirmationsRequired,
+        timeoutMs: finalityTimeoutMs,
+        ...(requireBaseFinalizedBlock ? { requireFinalizedBlock: true } : {}),
+      });
+      if (input.shouldContinue && !(await input.shouldContinue())) break candidateLoop;
+      if (terminalFinality.status === "reorged" || terminalFinality.status === "invalid_receipt" ||
+        (terminalFinality.status === "awaiting_confirmations" && requireBaseFinalizedBlock)) {
+        if (terminalFinality.status === "awaiting_confirmations") summary.awaitingConfirmations += 1;
+        if (input.shouldContinue && !(await input.shouldContinue())) break candidateLoop;
+        if (!await markTerminalReviewRequired(input.store, record, input.reconciliationLeaseOwnerToken)) {
+          summary.storageConflicts += 1;
+        }
+        summary.unknown += 1;
+        if (terminalFinality.status === "reorged") summary.reorgs += 1;
+        continue;
+      }
+      if (terminalFinality.status === "provider_error") {
+        summary.finalityErrors += 1;
+        if (input.shouldContinue && !(await input.shouldContinue())) break candidateLoop;
+        if (!await touchTerminalAudit(input.store, record, input.reconciliationLeaseOwnerToken)) {
+          summary.storageConflicts += 1;
+        }
+        continue;
+      }
+      if (terminalFinality.status === "awaiting_confirmations") {
+        summary.awaitingConfirmations += 1;
+        continue;
+      }
+
+      if (input.shouldContinue && !(await input.shouldContinue())) break candidateLoop;
+      if (!await touchTerminalAudit(input.store, record, input.reconciliationLeaseOwnerToken)) {
+        summary.storageConflicts += 1;
+      }
       continue;
     }
     if (!record.transaction) {
@@ -334,6 +476,9 @@ export async function reconcileFeeSplitSettlements(input: {
       receipt,
       confirmationsRequired,
       timeoutMs: finalityTimeoutMs,
+      ...(input.requireBaseFinalizedBlock === true && record.snapshot.network === "eip155:8453"
+        ? { requireFinalizedBlock: true }
+        : {}),
     });
     if (input.shouldContinue && !(await input.shouldContinue())) break candidateLoop;
     if (finality.status !== "finalized") {

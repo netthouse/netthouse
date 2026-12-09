@@ -75,6 +75,7 @@ function makeChain(overrides: Partial<FeeSplitChainClient> = {}): FeeSplitChainC
     lookupBySenderAndNonce: vi.fn().mockResolvedValue({ status: "not_found" }),
     getCurrentBlockNumber: vi.fn().mockResolvedValue(200n),
     getBlockHash: vi.fn().mockResolvedValue(BLOCK_HASH),
+    getFinalizedBlockNumber: vi.fn().mockResolvedValue(123n),
     ...overrides,
   };
 }
@@ -305,6 +306,177 @@ describe("ViemFeeSplitSettlementAdapter", () => {
     expect(store.snapshot()).toMatchObject([{ status: "confirmed", transaction: TX_HASH }]);
   });
 
+  it("requires the Base finalized head before confirming a Production settlement", async () => {
+    const original = await makeCall();
+    const call: FeeSplitCall = {
+      ...original,
+      network: "eip155:8453",
+      quote: { ...original.quote, chainId: "8453" },
+    };
+    const actualFeeBreakdown = {
+      l2FeeWei: "42000000000000",
+      l1FeeWei: "9000000000000",
+      operatorFeeWei: "1000000000000",
+      totalFeeWei: "52000000000000",
+    };
+    let finalizedHead = 122n;
+    const chain = makeChain({
+      prepare: vi.fn().mockResolvedValue({ serializedTransaction: SERIALIZED_TRANSACTION, plan: makePlan(call) }),
+      waitForReceipt: vi.fn().mockResolvedValue(successReceipt(call)),
+      getFinalizedBlockNumber: vi.fn(async () => finalizedHead),
+      getActualBaseFeeBreakdown: vi.fn().mockResolvedValue(actualFeeBreakdown),
+    });
+    const store = new InMemoryFeeSplitSettlementStore();
+    const adapter = new ViemFeeSplitSettlementAdapter(chain, SPLITTER, CIPHER, store, 10, 1, 10, true);
+
+    expect(await adapter.settle(call)).toMatchObject({ success: false, errorReason: "settlement_pending", transaction: TX_HASH });
+    expect(store.snapshot()).toMatchObject([{ status: "submitted" }]);
+    expect(chain.getFinalizedBlockNumber).toHaveBeenCalledOnce();
+
+    finalizedHead = 123n;
+    expect(await adapter.settle(call)).toMatchObject({ success: true, transaction: TX_HASH });
+    expect(chain.getFinalizedBlockNumber).toHaveBeenCalledTimes(2);
+    expect(chain.broadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it("revalidates a cached Base confirmation against its persisted receipt block and finalized head", async () => {
+    const original = await makeCall();
+    const call: FeeSplitCall = {
+      ...original,
+      network: "eip155:8453",
+      quote: { ...original.quote, chainId: "8453" },
+    };
+    const actualFeeBreakdown = {
+      l2FeeWei: "42000000000000",
+      l1FeeWei: "9000000000000",
+      operatorFeeWei: "1000000000000",
+      totalFeeWei: "52000000000000",
+    };
+    const store = new InMemoryFeeSplitSettlementStore();
+    const legacyChain = makeChain({
+      prepare: vi.fn().mockResolvedValue({ serializedTransaction: SERIALIZED_TRANSACTION, plan: makePlan(call) }),
+      waitForReceipt: vi.fn().mockResolvedValue(successReceipt(call)),
+      getActualBaseFeeBreakdown: vi.fn().mockResolvedValue(actualFeeBreakdown),
+    });
+    expect(await new ViemFeeSplitSettlementAdapter(legacyChain, SPLITTER, CIPHER, store, 10).settle(call))
+      .toMatchObject({ success: true, transaction: TX_HASH });
+    const terminalSnapshot = store.snapshot();
+
+    let finalizedHead = 122n;
+    let currentReceipt = successReceipt(call);
+    const retryChain = makeChain({
+      waitForReceipt: vi.fn(async () => currentReceipt),
+      getFinalizedBlockNumber: vi.fn(async () => finalizedHead),
+    });
+    const adapter = new ViemFeeSplitSettlementAdapter(retryChain, SPLITTER, CIPHER, store, 10, 1, 10, true);
+
+    expect(await adapter.settle(call)).toMatchObject({
+      success: false,
+      errorReason: "settlement_pending",
+      transaction: TX_HASH,
+    });
+    expect(retryChain.broadcast).not.toHaveBeenCalled();
+    expect(store.snapshot()).toEqual(terminalSnapshot);
+
+    currentReceipt = { ...successReceipt(call), blockNumber: 124n };
+    expect(await adapter.settle(call)).toMatchObject({
+      success: false,
+      errorReason: "settlement_pending",
+      transaction: TX_HASH,
+    });
+    expect(retryChain.getFinalizedBlockNumber).toHaveBeenCalledTimes(1);
+    expect(store.snapshot()).toEqual(terminalSnapshot);
+
+    currentReceipt = successReceipt(call);
+    finalizedHead = 123n;
+    expect(await adapter.settle(call)).toMatchObject({ success: true, transaction: TX_HASH });
+    expect(retryChain.broadcast).not.toHaveBeenCalled();
+    expect(retryChain.waitForReceipt).toHaveBeenCalledTimes(3);
+    expect(retryChain.getFinalizedBlockNumber).toHaveBeenCalledTimes(2);
+    expect(store.snapshot()).toEqual(terminalSnapshot);
+  });
+
+  it("returns a cached Base failure only while the finalized receipt still fails the split check", async () => {
+    const original = await makeCall();
+    const call: FeeSplitCall = {
+      ...original,
+      network: "eip155:8453",
+      quote: { ...original.quote, chainId: "8453" },
+    };
+    const actualFeeBreakdown = {
+      l2FeeWei: "42000000000000",
+      l1FeeWei: "9000000000000",
+      operatorFeeWei: "1000000000000",
+      totalFeeWei: "52000000000000",
+    };
+    const failedReceipt = { ...successReceipt(call), logs: [] };
+    const store = new InMemoryFeeSplitSettlementStore();
+    const legacyChain = makeChain({
+      prepare: vi.fn().mockResolvedValue({ serializedTransaction: SERIALIZED_TRANSACTION, plan: makePlan(call) }),
+      waitForReceipt: vi.fn().mockResolvedValue(failedReceipt),
+      getActualBaseFeeBreakdown: vi.fn().mockResolvedValue(actualFeeBreakdown),
+    });
+    expect(await new ViemFeeSplitSettlementAdapter(legacyChain, SPLITTER, CIPHER, store, 10).settle(call))
+      .toMatchObject({ success: false, errorReason: "splitter_event_mismatch", transaction: TX_HASH });
+    const terminalSnapshot = store.snapshot();
+
+    let currentReceipt: SplitterReceipt = failedReceipt;
+    const retryChain = makeChain({
+      waitForReceipt: vi.fn(async () => currentReceipt),
+      getFinalizedBlockNumber: vi.fn().mockResolvedValue(123n),
+    });
+    const adapter = new ViemFeeSplitSettlementAdapter(retryChain, SPLITTER, CIPHER, store, 10, 1, 10, true);
+
+    expect(await adapter.settle(call)).toMatchObject({
+      success: false,
+      errorReason: "splitter_event_mismatch",
+      transaction: TX_HASH,
+    });
+    expect(store.snapshot()).toEqual(terminalSnapshot);
+
+    currentReceipt = successReceipt(call);
+    expect(await adapter.settle(call)).toMatchObject({
+      success: false,
+      errorReason: "settlement_pending",
+      transaction: TX_HASH,
+    });
+    expect(retryChain.broadcast).not.toHaveBeenCalled();
+    expect(store.snapshot()).toEqual(terminalSnapshot);
+  });
+
+  it("fails closed when the finalized block has a malformed hash", async () => {
+    const original = await makeCall();
+    const call: FeeSplitCall = {
+      ...original,
+      network: "eip155:8453",
+      quote: { ...original.quote, chainId: "8453" },
+    };
+    const finalizedHeadClient = createViemFeeSplitChainClient({
+      publicClient: {
+        getBlock: vi.fn().mockResolvedValue({ number: 123n, hash: "0xnot-a-valid-block-hash" }),
+      },
+      walletClient: {},
+      relayerAddress: BUYER_ACCOUNT.address,
+      splitterAddress: SPLITTER,
+    });
+    const chain = makeChain({
+      prepare: vi.fn().mockResolvedValue({ serializedTransaction: SERIALIZED_TRANSACTION, plan: makePlan(call) }),
+      waitForReceipt: vi.fn().mockResolvedValue(successReceipt(call)),
+      getFinalizedBlockNumber: vi.fn(() => finalizedHeadClient.getFinalizedBlockNumber!()),
+    });
+    const store = new InMemoryFeeSplitSettlementStore();
+    const adapter = new ViemFeeSplitSettlementAdapter(chain, SPLITTER, CIPHER, store, 10, 1, 10, true);
+
+    await expect(finalizedHeadClient.getFinalizedBlockNumber!()).rejects.toThrow();
+    expect(await adapter.settle(call)).toMatchObject({
+      success: false,
+      errorReason: "settlement_pending",
+      transaction: TX_HASH,
+    });
+    expect(store.snapshot()).toMatchObject([{ status: "submitted", transaction: TX_HASH }]);
+    expect(chain.broadcast).toHaveBeenCalledOnce();
+  });
+
   it("recovers a crash after prepared but before broadcast by rebroadcasting only the saved bytes", async () => {
     const call = await makeCall();
     const store = new InMemoryFeeSplitSettlementStore();
@@ -429,7 +601,8 @@ describe("ViemFeeSplitSettlementAdapter", () => {
     const signTransaction = vi.fn().mockResolvedValue(SERIALIZED_TRANSACTION);
     const sendRawTransaction = vi.fn().mockResolvedValue(TX_HASH);
     const getBlockNumber = vi.fn().mockResolvedValue(200n);
-    const getBlock = vi.fn().mockResolvedValue({ hash: BLOCK_HASH });
+    const getBlock = vi.fn(async (args: { blockNumber?: bigint; blockTag?: "finalized" }) =>
+      args.blockTag === "finalized" ? { hash: BLOCK_HASH, number: 199n } : { hash: BLOCK_HASH });
     const chain = createViemFeeSplitChainClient({
       publicClient: {
         simulateContract,
@@ -475,8 +648,10 @@ describe("ViemFeeSplitSettlementAdapter", () => {
     expect(broadcastHash).toBe(TX_HASH);
     expect(await chain.getCurrentBlockNumber()).toBe(200n);
     expect(await chain.getBlockHash(123n)).toBe(BLOCK_HASH);
+    expect(await chain.getFinalizedBlockNumber?.()).toBe(199n);
     expect(getBlockNumber).toHaveBeenCalledExactlyOnceWith({ cacheTime: 0 });
-    expect(getBlock).toHaveBeenCalledExactlyOnceWith({ blockNumber: 123n });
+    expect(getBlock).toHaveBeenCalledWith({ blockNumber: 123n });
+    expect(getBlock).toHaveBeenCalledWith({ blockTag: "finalized" });
   });
 
   it("contains the immutable splitter ABI event layout expected by the contract", () => {

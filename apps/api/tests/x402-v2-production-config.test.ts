@@ -58,6 +58,7 @@ function makeReader(overrides: Partial<ProductionX402V2ChainReader> = {}): Produ
   };
   return {
     getChainId: vi.fn(async () => 8453),
+    getBlock: vi.fn(async () => ({ number: 123n, hash: `0x${"f".repeat(64)}` as Hex })),
     getBytecode: vi.fn(async ({ address }) =>
       address.toLowerCase() === BASE_MAINNET_USDC_ADDRESS.toLowerCase() ? "0x60016000" as Hex : SPLITTER_CODE,
     ),
@@ -230,8 +231,26 @@ describe("Base Mainnet x402 v2 production gate", () => {
 
     await expect(assertProductionX402V2OnchainReady(config, reader)).resolves.toBeUndefined();
     expect(reader.getChainId).toHaveBeenCalledOnce();
+    expect(reader.getBlock).toHaveBeenCalledExactlyOnceWith({ blockTag: "finalized" });
     expect(reader.getBytecode).toHaveBeenCalledTimes(2);
     expect(reader.readContract).toHaveBeenCalledTimes(8);
+  });
+
+  it("fails startup when the Base finalized block tag is unavailable or invalid", async () => {
+    const config = loadProductionX402V2Config(baseEnv());
+    if (!config) throw new Error("test configuration unexpectedly disabled");
+
+    await expect(assertProductionX402V2OnchainReady(config, makeReader({
+      getBlock: vi.fn(async () => { throw new Error("provider does not support finalized block tag"); }),
+    }))).rejects.toThrow("Base finalized block tag is unavailable");
+
+    await expect(assertProductionX402V2OnchainReady(config, makeReader({
+      getBlock: vi.fn(async () => ({ number: null, hash: `0x${"f".repeat(64)}` as Hex })),
+    }))).rejects.toThrow("Base finalized block tag is invalid");
+
+    await expect(assertProductionX402V2OnchainReady(config, makeReader({
+      getBlock: vi.fn(async () => ({ number: 123n, hash: "0x" as Hex })),
+    }))).rejects.toThrow("Base finalized block tag is invalid");
   });
 
   it("refuses wrong chain, missing/mismatched code, incorrect getters, and paused contract", async () => {

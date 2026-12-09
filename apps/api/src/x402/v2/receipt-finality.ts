@@ -3,6 +3,7 @@ import type { Hex } from "viem";
 export interface FeeSplitReceiptFinalityReader {
   getCurrentBlockNumber(): Promise<bigint>;
   getBlockHash(blockNumber: bigint): Promise<Hex | null>;
+  getFinalizedBlockNumber?(): Promise<bigint>;
 }
 
 export type FeeSplitReceiptFinalityOutcome =
@@ -25,6 +26,7 @@ export async function verifyFeeSplitReceiptFinality(input: {
   receipt: { blockNumber?: bigint; blockHash?: Hex };
   confirmationsRequired: number;
   timeoutMs?: number;
+  requireFinalizedBlock?: boolean;
 }): Promise<FeeSplitReceiptFinalityOutcome> {
   const { receipt, confirmationsRequired } = input;
   const timeoutMs = input.timeoutMs ?? 5_000;
@@ -41,16 +43,25 @@ export async function verifyFeeSplitReceiptFinality(input: {
 
   let head: bigint;
   let canonicalBlockHash: Hex | null;
+  let finalizedBlockNumber: bigint | undefined;
   try {
-    [head, canonicalBlockHash] = await withTimeout(Promise.all([
+    const finalizedBlockPromise: Promise<bigint | undefined> = input.requireFinalizedBlock
+      ? typeof input.reader.getFinalizedBlockNumber === "function"
+        ? input.reader.getFinalizedBlockNumber()
+        : Promise.reject(new Error("Finalized block reader is unavailable"))
+      : Promise.resolve(undefined);
+    [head, canonicalBlockHash, finalizedBlockNumber] = await withTimeout(Promise.all([
       input.reader.getCurrentBlockNumber(),
       input.reader.getBlockHash(receipt.blockNumber),
+      finalizedBlockPromise,
     ]), timeoutMs);
   } catch {
     return { status: "provider_error" };
   }
   if (typeof head !== "bigint" || head < 0n || (canonicalBlockHash !== null &&
-    (typeof canonicalBlockHash !== "string" || !/^0x[a-f0-9]{64}$/i.test(canonicalBlockHash)))) {
+    (typeof canonicalBlockHash !== "string" || !/^0x[a-f0-9]{64}$/i.test(canonicalBlockHash))) ||
+    (input.requireFinalizedBlock &&
+      (typeof finalizedBlockNumber !== "bigint" || finalizedBlockNumber < 0n))) {
     return { status: "provider_error" };
   }
   if (canonicalBlockHash === null) return { status: "provider_error" };
@@ -58,7 +69,8 @@ export async function verifyFeeSplitReceiptFinality(input: {
   if (head < receipt.blockNumber) return { status: "awaiting_confirmations", confirmations: 0n };
 
   const confirmations = head - receipt.blockNumber + 1n;
-  return confirmations >= BigInt(confirmationsRequired)
+  return confirmations >= BigInt(confirmationsRequired) &&
+    (!input.requireFinalizedBlock || receipt.blockNumber <= finalizedBlockNumber!)
     ? { status: "finalized", confirmations }
     : { status: "awaiting_confirmations", confirmations };
 }

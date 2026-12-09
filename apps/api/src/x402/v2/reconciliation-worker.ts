@@ -17,6 +17,7 @@ export function startFeeSplitReconciliationWorker(input: {
   leaseDurationMs?: number;
   confirmationsRequired?: number;
   finalityTimeoutMs?: number;
+  requireBaseFinalizedBlock?: boolean;
   onError?: (error: unknown) => void;
 }): { stop(): Promise<void>; runOnce(): Promise<void> } {
   const intervalMs = input.intervalMs ?? 5_000;
@@ -92,6 +93,9 @@ export function startFeeSplitReconciliationWorker(input: {
         },
         ...(input.confirmationsRequired !== undefined ? { confirmationsRequired: input.confirmationsRequired } : {}),
         ...(input.finalityTimeoutMs !== undefined ? { finalityTimeoutMs: input.finalityTimeoutMs } : {}),
+        ...(input.requireBaseFinalizedBlock !== undefined
+          ? { requireBaseFinalizedBlock: input.requireBaseFinalizedBlock }
+          : {}),
       });
     } catch (error) {
       reportError(error);

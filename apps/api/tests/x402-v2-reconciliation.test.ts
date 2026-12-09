@@ -16,7 +16,11 @@ import {
   type FeeSplitTransactionPlan,
   type SplitterReceipt,
 } from "../src/x402/v2/contract-adapter.js";
-import { InMemoryFeeSplitSettlementStore, type FeeSplitSettlementStore } from "../src/x402/v2/settlement-store.js";
+import {
+  InMemoryFeeSplitSettlementStore,
+  type FeeSplitSettlementRecord,
+  type FeeSplitSettlementStore,
+} from "../src/x402/v2/settlement-store.js";
 import { reconcileFeeSplitSettlements } from "../src/x402/v2/reconciliation.js";
 import type { FeeSplitObservedTransaction } from "../src/x402/v2/sender-nonce-lookup.js";
 import { createSignedTransactionCipher } from "../src/x402/v2/signed-transaction-cipher.js";
@@ -145,7 +149,163 @@ async function reserveSubmitted(store: InMemoryFeeSplitSettlementStore, call: Fe
   return record;
 }
 
+async function terminalRecord(call: FeeSplitCall, status: "confirmed" | "failed" = "confirmed") {
+  const store = new InMemoryFeeSplitSettlementStore();
+  const submitted = await reserveSubmitted(store, call);
+  return {
+    ...submitted,
+    status,
+    transaction: TX_HASH,
+    receiptBlockNumber: "123",
+    receiptBlockHash: BLOCK_HASH,
+  };
+}
+
+function terminalStore(record: FeeSplitSettlementRecord) {
+  const touchTerminalAudit = vi.fn(async () => true);
+  const markTerminalReviewRequired = vi.fn(async () => true);
+  const store = {
+    listReconciliationCandidates: vi.fn().mockResolvedValue([record]),
+    touchTerminalAudit,
+    markTerminalReviewRequired,
+  } as unknown as FeeSplitSettlementStore;
+  return { store, touchTerminalAudit, markTerminalReviewRequired };
+}
+
 describe("fee-split durable reconciliation", () => {
+  it("audits an unchanged terminal receipt without changing its terminal result", async () => {
+    const call = await makeCall();
+    const record = await terminalRecord(call);
+    const { store, touchTerminalAudit, markTerminalReviewRequired } = terminalStore(record);
+    const chain: FeeSplitChainClient = {
+      ...FINALITY_READER,
+      simulate: vi.fn(), prepare: vi.fn(), broadcast: vi.fn(),
+      waitForReceipt: vi.fn().mockResolvedValue(receiptFor(call)),
+      lookupBySenderAndNonce: vi.fn(),
+    };
+
+    const summary = await reconcileFeeSplitSettlements({
+      store, chain, transactionCipher: CIPHER, splitterAddress: SPLITTER, reconciliationLeaseOwnerToken: "lease-token",
+    });
+
+    expect(summary).toMatchObject({ scanned: 1, confirmed: 0, failed: 0, unknown: 0, reorgs: 0 });
+    expect(touchTerminalAudit).toHaveBeenCalledWith({
+      fingerprint: record.fingerprint,
+      requestHash: record.requestHash,
+      transaction: TX_HASH,
+      receiptBlockNumber: "123",
+      receiptBlockHash: BLOCK_HASH,
+      reconciliationLeaseOwnerToken: "lease-token",
+    });
+    expect(markTerminalReviewRequired).not.toHaveBeenCalled();
+    expect(record.status).toBe("confirmed");
+    expect(chain.broadcast).not.toHaveBeenCalled();
+    expect(chain.lookupBySenderAndNonce).not.toHaveBeenCalled();
+  });
+
+  it("demotes a terminal record with a canonical block mismatch to unknown without resending", async () => {
+    const call = await makeCall();
+    const record = await terminalRecord(call);
+    const { store, touchTerminalAudit, markTerminalReviewRequired } = terminalStore(record);
+    const chain: FeeSplitChainClient = {
+      ...FINALITY_READER,
+      getBlockHash: vi.fn().mockResolvedValue(`0x${"c".repeat(64)}` as Hex),
+      simulate: vi.fn(), prepare: vi.fn(), broadcast: vi.fn(),
+      waitForReceipt: vi.fn().mockResolvedValue(receiptFor(call)),
+      lookupBySenderAndNonce: vi.fn(),
+    };
+
+    const summary = await reconcileFeeSplitSettlements({
+      store, chain, transactionCipher: CIPHER, splitterAddress: SPLITTER, reconciliationLeaseOwnerToken: "lease-token",
+    });
+
+    expect(summary).toMatchObject({ unknown: 1, reorgs: 1, confirmed: 0, failed: 0 });
+    expect(markTerminalReviewRequired).toHaveBeenCalledWith({
+      fingerprint: record.fingerprint,
+      requestHash: record.requestHash,
+      transaction: TX_HASH,
+      receiptBlockNumber: "123",
+      receiptBlockHash: BLOCK_HASH,
+      reconciliationLeaseOwnerToken: "lease-token",
+    });
+    expect(touchTerminalAudit).not.toHaveBeenCalled();
+    expect(chain.broadcast).not.toHaveBeenCalled();
+    expect(chain.lookupBySenderAndNonce).not.toHaveBeenCalled();
+  });
+
+  it("requires manual review when the current receipt is at a different block location", async () => {
+    const call = await makeCall();
+    const record = await terminalRecord(call);
+    const { store, touchTerminalAudit, markTerminalReviewRequired } = terminalStore(record);
+    const movedReceipt = { ...receiptFor(call), blockNumber: 124n };
+    const chain: FeeSplitChainClient = {
+      ...FINALITY_READER,
+      simulate: vi.fn(), prepare: vi.fn(), broadcast: vi.fn(),
+      waitForReceipt: vi.fn().mockResolvedValue(movedReceipt),
+      lookupBySenderAndNonce: vi.fn(),
+    };
+
+    const summary = await reconcileFeeSplitSettlements({
+      store, chain, transactionCipher: CIPHER, splitterAddress: SPLITTER, reconciliationLeaseOwnerToken: "lease-token",
+    });
+
+    expect(summary).toMatchObject({ unknown: 1, reorgs: 1, confirmed: 0, failed: 0 });
+    expect(markTerminalReviewRequired).toHaveBeenCalledOnce();
+    expect(touchTerminalAudit).not.toHaveBeenCalled();
+    expect(chain.broadcast).not.toHaveBeenCalled();
+  });
+
+  it("demotes a Base terminal receipt that is not at the required finalized head", async () => {
+    const original = await makeCall();
+    const call: FeeSplitCall = {
+      ...original,
+      network: "eip155:8453",
+      quote: { ...original.quote, chainId: "8453" },
+    };
+    const record = await terminalRecord(call);
+    const { store, touchTerminalAudit, markTerminalReviewRequired } = terminalStore(record);
+    const chain: FeeSplitChainClient = {
+      ...FINALITY_READER,
+      getFinalizedBlockNumber: vi.fn().mockResolvedValue(122n),
+      simulate: vi.fn(), prepare: vi.fn(), broadcast: vi.fn(),
+      waitForReceipt: vi.fn().mockResolvedValue(receiptFor(call)),
+      lookupBySenderAndNonce: vi.fn(),
+    };
+
+    const summary = await reconcileFeeSplitSettlements({
+      store, chain, transactionCipher: CIPHER, splitterAddress: SPLITTER, requireBaseFinalizedBlock: true,
+      reconciliationLeaseOwnerToken: "lease-token",
+    });
+
+    expect(summary).toMatchObject({ unknown: 1, awaitingConfirmations: 1, confirmed: 0, failed: 0, reorgs: 0 });
+    expect(markTerminalReviewRequired).toHaveBeenCalledOnce();
+    expect(touchTerminalAudit).not.toHaveBeenCalled();
+    expect(chain.broadcast).not.toHaveBeenCalled();
+  });
+
+  it("keeps a terminal record terminal and touches its audit time when receipt lookup errors", async () => {
+    const call = await makeCall();
+    const record = await terminalRecord(call, "failed");
+    const { store, touchTerminalAudit, markTerminalReviewRequired } = terminalStore(record);
+    const chain: FeeSplitChainClient = {
+      ...FINALITY_READER,
+      simulate: vi.fn(), prepare: vi.fn(), broadcast: vi.fn(),
+      waitForReceipt: vi.fn().mockRejectedValue(new Error("receipt provider unavailable")),
+      lookupBySenderAndNonce: vi.fn(),
+    };
+
+    const summary = await reconcileFeeSplitSettlements({
+      store, chain, transactionCipher: CIPHER, splitterAddress: SPLITTER,
+    });
+
+    expect(summary).toMatchObject({ scanned: 1, confirmed: 0, failed: 0, finalityErrors: 1, reorgs: 0 });
+    expect(touchTerminalAudit).toHaveBeenCalledOnce();
+    expect(markTerminalReviewRequired).not.toHaveBeenCalled();
+    expect(record.status).toBe("failed");
+    expect(chain.broadcast).not.toHaveBeenCalled();
+    expect(chain.lookupBySenderAndNonce).not.toHaveBeenCalled();
+  });
+
   it("persists actual Base fee components when a Mainnet transaction is recovered after restart", async () => {
     const original = await makeCall();
     const call: FeeSplitCall = {

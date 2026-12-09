@@ -91,6 +91,22 @@ export interface FeeSplitSettlementStore {
     transaction: Hex;
     reconciliationLeaseOwnerToken?: string;
   }): Promise<boolean>;
+  touchTerminalAudit(input: {
+    fingerprint: string;
+    requestHash: string;
+    transaction: Hex;
+    receiptBlockNumber: string;
+    receiptBlockHash: Hex;
+    reconciliationLeaseOwnerToken?: string;
+  }): Promise<boolean>;
+  markTerminalReviewRequired(input: {
+    fingerprint: string;
+    requestHash: string;
+    transaction: Hex;
+    receiptBlockNumber: string;
+    receiptBlockHash: Hex;
+    reconciliationLeaseOwnerToken?: string;
+  }): Promise<boolean>;
   markPrepared(input: {
     fingerprint: string;
     requestHash: string;
@@ -203,6 +219,26 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
+const RECONCILIATION_OWNER_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const HASH_64 = /^[a-f0-9]{64}$/i;
+const HASH_32 = /^0x[a-f0-9]{64}$/i;
+const TX_HASH = /^0x[a-f0-9]{64}$/i;
+const RAW_UINT = /^(0|[1-9][0-9]{0,77})$/;
+
+function validTerminalAuditInput(input: {
+  fingerprint: string;
+  requestHash: string;
+  transaction: Hex;
+  receiptBlockNumber: string;
+  receiptBlockHash: Hex;
+  reconciliationLeaseOwnerToken?: string;
+}): boolean {
+  return HASH_64.test(input.fingerprint) && HASH_64.test(input.requestHash) &&
+    TX_HASH.test(input.transaction) && RAW_UINT.test(input.receiptBlockNumber) &&
+    HASH_32.test(input.receiptBlockHash) && typeof input.reconciliationLeaseOwnerToken === "string" &&
+    RECONCILIATION_OWNER_TOKEN.test(input.reconciliationLeaseOwnerToken);
+}
+
 interface MemoryEntry {
   record: FeeSplitSettlementRecord;
   reservationToken: string;
@@ -244,11 +280,20 @@ export class InMemoryFeeSplitSettlementStore implements FeeSplitSettlementStore 
 
   async listReconciliationCandidates(limit: number): Promise<FeeSplitSettlementRecord[]> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new TypeError("Invalid reconciliation batch size");
-    return [...this.entries.values()]
-      .map(({ record }) => record)
+    const terminalAuditCutoff = Date.now() - 60_000;
+    const records = [...this.entries.values()].map(({ record }) => record);
+    const terminals = records
+      .filter((record) => (record.status === "confirmed" || record.status === "failed") &&
+        Boolean(record.receiptBlockHash) && Date.parse(record.updatedAt) < terminalAuditCutoff)
+      .sort((left, right) => left.updatedAt.localeCompare(right.updatedAt))
+      .slice(0, Math.max(1, Math.ceil(limit / 10)));
+    const pending = records
       .filter((record) => record.status === "reserved" || record.status === "prepared" || record.status === "submitted" || record.status === "unknown")
-      .sort((left, right) => Number(!left.transaction) - Number(!right.transaction) || left.updatedAt.localeCompare(right.updatedAt))
-      .slice(0, limit)
+      .sort((left, right) => Number(!left.transaction) - Number(!right.transaction) || left.updatedAt.localeCompare(right.updatedAt));
+    return [
+      ...pending.slice(0, limit - terminals.length),
+      ...terminals,
+    ]
       .map((record) => clone(record));
   }
 
@@ -258,6 +303,54 @@ export class InMemoryFeeSplitSettlementStore implements FeeSplitSettlementStore 
       entry.record.transaction?.toLowerCase() !== input.transaction.toLowerCase() ||
       (entry.record.status !== "prepared" && entry.record.status !== "submitted" && entry.record.status !== "unknown")) return false;
     entry.record.updatedAt = new Date().toISOString();
+    return true;
+  }
+
+  async touchTerminalAudit(input: {
+    fingerprint: string;
+    requestHash: string;
+    transaction: Hex;
+    receiptBlockNumber: string;
+    receiptBlockHash: Hex;
+    reconciliationLeaseOwnerToken?: string;
+  }): Promise<boolean> {
+    if (input.reconciliationLeaseOwnerToken === undefined || !validTerminalAuditInput(input)) return false;
+    const entry = this.entries.get(input.fingerprint.toLowerCase());
+    const record = entry?.record;
+    if (!record || record.requestHash.toLowerCase() !== input.requestHash.toLowerCase() ||
+      record.transaction?.toLowerCase() !== input.transaction.toLowerCase() ||
+      (record.status !== "confirmed" && record.status !== "failed") ||
+      record.receiptBlockNumber !== input.receiptBlockNumber ||
+      record.receiptBlockHash?.toLowerCase() !== input.receiptBlockHash.toLowerCase()) return false;
+    record.updatedAt = new Date().toISOString();
+    return true;
+  }
+
+  async markTerminalReviewRequired(input: {
+    fingerprint: string;
+    requestHash: string;
+    transaction: Hex;
+    receiptBlockNumber: string;
+    receiptBlockHash: Hex;
+    reconciliationLeaseOwnerToken?: string;
+  }): Promise<boolean> {
+    if (input.reconciliationLeaseOwnerToken === undefined || !validTerminalAuditInput(input)) return false;
+    const entry = this.entries.get(input.fingerprint.toLowerCase());
+    const record = entry?.record;
+    if (!record || record.requestHash.toLowerCase() !== input.requestHash.toLowerCase() ||
+      record.transaction?.toLowerCase() !== input.transaction.toLowerCase() ||
+      (record.status !== "confirmed" && record.status !== "failed") ||
+      record.receiptBlockNumber !== input.receiptBlockNumber ||
+      record.receiptBlockHash?.toLowerCase() !== input.receiptBlockHash.toLowerCase()) return false;
+    record.status = "unknown";
+    record.result = {
+      success: false,
+      transaction: record.transaction,
+      network: record.snapshot.network as `${string}:${string}`,
+      errorReason: "settlement_finality_violation",
+      errorMessage: "Settlement could not be verified",
+    };
+    record.updatedAt = new Date().toISOString();
     return true;
   }
 

@@ -7,6 +7,7 @@ import {
   InMemoryFeeSplitReconciliationLeaseStore,
   type FeeSplitReconciliationLeaseStore,
 } from "../src/x402/v2/reconciliation-lease-store.js";
+import * as reconciliationModule from "../src/x402/v2/reconciliation.js";
 import { startFeeSplitReconciliationWorker } from "../src/x402/v2/reconciliation-worker.js";
 import type { FeeSplitSettlementRecord, FeeSplitSettlementStore } from "../src/x402/v2/settlement-store.js";
 import { createSignedTransactionCipher } from "../src/x402/v2/signed-transaction-cipher.js";
@@ -32,6 +33,7 @@ function makeWorker(input: {
   store: FeeSplitSettlementStore;
   leaseStore: FeeSplitReconciliationLeaseStore;
   chain?: FeeSplitChainClient;
+  requireBaseFinalizedBlock?: boolean;
   onError?: (error: unknown) => void;
 }) {
   return startFeeSplitReconciliationWorker({
@@ -42,6 +44,9 @@ function makeWorker(input: {
     splitterAddress: SPLITTER as Address,
     intervalMs: 60_000,
     leaseDurationMs: 300,
+    ...(input.requireBaseFinalizedBlock !== undefined
+      ? { requireBaseFinalizedBlock: input.requireBaseFinalizedBlock }
+      : {}),
     ...(input.onError ? { onError: input.onError } : {}),
   });
 }
@@ -99,6 +104,24 @@ describe("fee-split reconciliation worker lease", () => {
         requestHash: record.requestHash,
         reconciliationLeaseOwnerToken: acquiredTokens[0],
       }));
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it("forwards requireBaseFinalizedBlock to reconciliation", async () => {
+    const reconcile = vi.spyOn(reconciliationModule, "reconcileFeeSplitSettlements").mockResolvedValue({} as never);
+    const store = { listReconciliationCandidates: vi.fn().mockResolvedValue([]) } as unknown as FeeSplitSettlementStore;
+    const leaseStore: FeeSplitReconciliationLeaseStore = {
+      tryAcquire: vi.fn(async () => true),
+      renew: vi.fn(async () => true),
+      release: vi.fn(async () => true),
+    };
+    const worker = makeWorker({ store, leaseStore, requireBaseFinalizedBlock: true });
+
+    try {
+      await worker.runOnce();
+      expect(reconcile).toHaveBeenCalledWith(expect.objectContaining({ requireBaseFinalizedBlock: true }));
     } finally {
       await worker.stop();
     }

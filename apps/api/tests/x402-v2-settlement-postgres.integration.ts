@@ -604,6 +604,154 @@ describe("x402 fee-split outbox against isolated PostgreSQL 16", () => {
     }
   });
 
+  it("schedules stale terminal receipts after pending candidates and fences terminal audits", async () => {
+    const db = sql;
+    if (!db) throw new Error("PostgreSQL connection is not open");
+    let nextNonce = 100;
+    const makeTerminal = async (
+      status: "confirmed" | "failed",
+      transaction: Hex,
+      receiptBlockNumber: string,
+      receiptBlockHash: Hex,
+    ) => {
+      const call = await makeCall();
+      const reservation = await reserve(call);
+      const prepared = await getStore().markPrepared({
+        fingerprint: reservation.record.fingerprint,
+        requestHash: reservation.record.requestHash,
+        transaction,
+        transactionPlan: makePlan(call, nextNonce++),
+        encryptedSignedTransaction: TEST_CIPHER.encrypt(SERIALIZED_A),
+      });
+      if (prepared.kind !== "prepared") throw new Error("Expected a prepared settlement");
+      expect(await getStore().markSubmitted({
+        fingerprint: reservation.record.fingerprint,
+        requestHash: reservation.record.requestHash,
+        transaction,
+      })).toBe(true);
+      expect(await getStore().finalize({
+        fingerprint: reservation.record.fingerprint,
+        requestHash: reservation.record.requestHash,
+        transaction,
+        receiptBlockNumber,
+        receiptBlockHash,
+        status,
+        result: status === "confirmed" ? {
+          success: true,
+          transaction,
+          network: NETWORK,
+          payer: BUYER_ACCOUNT.address,
+          amount: "50000",
+        } : {
+          success: false,
+          transaction,
+          network: NETWORK,
+          errorReason: "splitter_receipt_failed",
+          errorMessage: "Settlement could not be verified",
+        },
+      })).toBe(true);
+      return {
+        fingerprint: reservation.record.fingerprint,
+        requestHash: reservation.record.requestHash,
+        transaction,
+        receiptBlockNumber,
+        receiptBlockHash,
+      };
+    };
+
+    const touchTarget = await makeTerminal("confirmed", HASH_A, "123", keccak256("0xa1"));
+    const reviewTarget = await makeTerminal("failed", HASH_B, "124", keccak256("0xa2"));
+    const staleTarget = await makeTerminal("confirmed", keccak256("0x03"), "125", keccak256("0xa3"));
+    const recentTarget = await makeTerminal("failed", keccak256("0x04"), "126", keccak256("0xa4"));
+    const pending = await reserve(await makeCall());
+    for (let index = 0; index < 11; index += 1) await reserve(await makeCall());
+    const ageTerminal = async (fingerprint: string) => {
+      await db.unsafe(
+        "UPDATE x402_fee_split_settlements SET updated_at = now() - interval '2 minutes' WHERE fingerprint = $1",
+      [fingerprint],
+      );
+    };
+    await Promise.all([ageTerminal(touchTarget.fingerprint), ageTerminal(reviewTarget.fingerprint), ageTerminal(staleTarget.fingerprint)]);
+
+    const fairnessBatch = await getStore().listReconciliationCandidates(10);
+    expect(fairnessBatch).toHaveLength(10);
+    expect(fairnessBatch.some((record) =>
+      (record.status === "confirmed" || record.status === "failed") && Boolean(record.receiptBlockHash),
+    )).toBe(true);
+    expect(fairnessBatch.filter((record) => record.status === "reserved" && !record.transaction)).toHaveLength(9);
+
+    const scheduled = await getStore().listReconciliationCandidates(30);
+    const pendingIndex = scheduled.findIndex((record) => record.fingerprint === pending.record.fingerprint);
+    const terminalIndex = scheduled.findIndex((record) => record.fingerprint === touchTarget.fingerprint);
+    expect(pendingIndex).toBeGreaterThanOrEqual(0);
+    expect(terminalIndex).toBeGreaterThan(pendingIndex);
+    expect(scheduled.map((record) => record.fingerprint)).toEqual(expect.arrayContaining([
+      touchTarget.fingerprint,
+      reviewTarget.fingerprint,
+      staleTarget.fingerprint,
+    ]));
+    expect(scheduled.map((record) => record.fingerprint)).not.toContain(recentTarget.fingerprint);
+
+    const leases = getLeaseStore();
+    const owner = randomUUID();
+    expect(await leases.tryAcquire({ ownerToken: owner, leaseDurationMs: 5_000 })).toBe(true);
+    try {
+      expect(await getStore().touchTerminalAudit({ ...touchTarget, receiptBlockHash: keccak256("0xff"), reconciliationLeaseOwnerToken: owner })).toBe(false);
+      expect(await getStore().touchTerminalAudit({ ...touchTarget, reconciliationLeaseOwnerToken: owner })).toBe(true);
+      expect((await getStore().get(touchTarget.fingerprint))?.updatedAt).not.toBe(
+        scheduled.find((record) => record.fingerprint === touchTarget.fingerprint)?.updatedAt,
+      );
+      expect((await getStore().listReconciliationCandidates(20)).map((record) => record.fingerprint))
+        .not.toContain(touchTarget.fingerprint);
+
+      expect(await getStore().markTerminalReviewRequired({
+        ...reviewTarget,
+        receiptBlockNumber: "999",
+        reconciliationLeaseOwnerToken: owner,
+      })).toBe(false);
+      expect(await getStore().markTerminalReviewRequired({ ...reviewTarget, reconciliationLeaseOwnerToken: owner })).toBe(true);
+      expect(await getStore().get(reviewTarget.fingerprint)).toMatchObject({
+        status: "unknown",
+        transaction: reviewTarget.transaction,
+        receiptBlockNumber: reviewTarget.receiptBlockNumber,
+        receiptBlockHash: reviewTarget.receiptBlockHash,
+        result: {
+          success: false,
+          transaction: reviewTarget.transaction,
+          errorReason: "settlement_finality_violation",
+          errorMessage: "Settlement could not be verified",
+        },
+      });
+      const reviewRow = (await db.unsafe(
+        "SELECT safe_error_code FROM x402_fee_split_settlements WHERE fingerprint = $1",
+        [reviewTarget.fingerprint],
+      ))[0] as { safe_error_code: string };
+      expect(reviewRow.safe_error_code).toBe("settlement_finality_violation");
+
+      await ageTerminal(staleTarget.fingerprint);
+      const ownerA = randomUUID();
+      const ownerB = randomUUID();
+      expect(await leases.release(owner)).toBe(true);
+      expect(await leases.tryAcquire({ ownerToken: ownerA, leaseDurationMs: 5_000 })).toBe(true);
+      expect(await leases.release(ownerA)).toBe(true);
+      expect(await leases.tryAcquire({ ownerToken: ownerB, leaseDurationMs: 5_000 })).toBe(true);
+      const beforeStaleAudit = (await db.unsafe(
+        "SELECT * FROM x402_fee_split_settlements WHERE fingerprint = $1",
+        [staleTarget.fingerprint],
+      ))[0];
+      expect(await getStore().touchTerminalAudit({ ...staleTarget, reconciliationLeaseOwnerToken: ownerA })).toBe(false);
+      expect(await getStore().markTerminalReviewRequired({ ...staleTarget, reconciliationLeaseOwnerToken: ownerA })).toBe(false);
+      expect((await db.unsafe(
+        "SELECT * FROM x402_fee_split_settlements WHERE fingerprint = $1",
+        [staleTarget.fingerprint],
+      ))[0]).toEqual(beforeStaleAudit);
+      expect(await getStore().touchTerminalAudit({ ...staleTarget, reconciliationLeaseOwnerToken: ownerB })).toBe(true);
+      await leases.release(ownerB);
+    } finally {
+      await leases.release(owner);
+    }
+  });
+
   it("coordinates one lease across PostgreSQL clients and recovers an orphaned lease after expiry", async () => {
     const competingSql = openSql();
     const competingLeaseStore = createFeeSplitReconciliationLeaseStore(
