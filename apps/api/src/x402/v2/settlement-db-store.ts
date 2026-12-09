@@ -401,7 +401,8 @@ export function createFeeSplitSettlementDbStore(
               `SELECT COUNT(*)::text AS settlement_count
                  FROM x402_fee_split_settlements
                 WHERE network = $1
-                  AND created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`,
+                  AND created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+                  AND (status <> 'failed' OR transaction_hash IS NOT NULL)`,
               [call.network],
             );
             let settlementCount: bigint;

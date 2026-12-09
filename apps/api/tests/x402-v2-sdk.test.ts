@@ -118,6 +118,8 @@ describe("NetthouseX402V2Client", () => {
 
     expect(fetchStub).toHaveBeenCalledTimes(2);
     expect(requests[0]?.headers.has("PAYMENT-SIGNATURE")).toBe(false);
+    expect(requests[0]?.redirect).toBe("manual");
+    expect(requests[1]?.redirect).toBe("manual");
     const signatureHeader = requests[1]?.headers.get("PAYMENT-SIGNATURE");
     expect(signatureHeader).toBeTruthy();
     const paymentPayload = decodePaymentSignatureHeader(String(signatureHeader));
@@ -151,5 +153,52 @@ describe("NetthouseX402V2Client", () => {
     const result = await client.fetch(RESOURCE_URL);
     expect(result.paid).toBe(false);
     expect(fetchStub).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a copied challenge whose resource URL differs from the requested URL", async () => {
+    const legitimateChallenge = await makeChallenge();
+    const fetchStub = vi.fn(async (): Promise<Response> => new Response("", {
+      status: 402,
+      headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader(legitimateChallenge) },
+    }));
+    const client = createNetthouseX402V2Client({
+      privateKey: `0x${"0".repeat(63)}2`,
+      network: NETWORK,
+      asset: ASSET,
+      splitter: SPLITTER,
+      feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
+      assetDomainName: "USD Coin",
+      quoteSigner: QUOTE_ACCOUNT.address,
+      nowSeconds: () => NOW,
+      fetch: fetchStub as typeof fetch,
+    });
+
+    await expect(client.fetch("https://attacker.example.test/api/data")).rejects.toThrow(
+      "challenge resource URL does not match",
+    );
+    expect(fetchStub).toHaveBeenCalledOnce();
+  });
+
+  it("does not follow an unpaid redirect before accepting a payment challenge", async () => {
+    const requests: Request[] = [];
+    const fetchStub = vi.fn(async (input: Request | URL | string, init?: RequestInit): Promise<Response> => {
+      requests.push(input instanceof Request ? input : new Request(input, init));
+      return new Response(null, { status: 302, headers: { location: "https://other.example.test/resource" } });
+    });
+    const client = createNetthouseX402V2Client({
+      privateKey: `0x${"0".repeat(63)}2`,
+      network: NETWORK,
+      asset: ASSET,
+      splitter: SPLITTER,
+      feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
+      assetDomainName: "USD Coin",
+      quoteSigner: QUOTE_ACCOUNT.address,
+      fetch: fetchStub as typeof fetch,
+    });
+
+    const result = await client.fetch(RESOURCE_URL);
+    expect(result.paid).toBe(false);
+    expect(fetchStub).toHaveBeenCalledOnce();
+    expect(requests[0]?.redirect).toBe("manual");
   });
 });

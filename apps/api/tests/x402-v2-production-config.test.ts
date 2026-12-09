@@ -90,6 +90,15 @@ describe("Base Mainnet x402 v2 production gate", () => {
     const query = vi.fn(async (statement: string) => {
       expect(statement).toContain("information_schema.columns");
       expect(statement).toContain("current_schema()");
+      expect(statement).toContain("required_column_definitions");
+      expect(statement).toContain("installed.data_type IS DISTINCT FROM required.data_type");
+      expect(statement).toContain("installed.udt_name IS DISTINCT FROM required.udt_name");
+      expect(statement).toContain("installed.is_nullable = 'YES'");
+      expect(statement).toContain("installed.numeric_precision IS DISTINCT FROM required.numeric_precision");
+      expect(statement).toContain("installed.column_default IS DISTINCT FROM required.column_default");
+      expect(statement).toContain(
+        "('x402_fee_split_settlements', 'gross_raw', 'numeric', 'numeric', FALSE, NULL::integer, 78, 0, NULL::text)",
+      );
       expect(statement).toContain("pg_catalog.pg_index");
       expect(statement).toContain("pg_catalog.pg_constraint");
       expect(statement).toContain("installed.indisunique");
@@ -201,6 +210,32 @@ describe("Base Mainnet x402 v2 production gate", () => {
       ...baseEnv(),
       DATABASE_URL: "postgresql://operator:placeholder@db.example.invalid:5432/netthouse?sslmode=verify-full&sslmode=require",
     })).toThrow("exactly one sslmode=verify-full parameter");
+  });
+
+  it("rejects IPv4, IPv6, localhost aliases, and legacy numeric loopback hosts in Production URLs", () => {
+    const loopbackHosts = [
+      "127.0.0.2",
+      "127.255.255.255",
+      "[::1]",
+      "[0:0:0:0:0:0:0:1]",
+      "[::ffff:127.0.0.1]",
+      "localhost.",
+      "api.localhost",
+      "2130706433",
+      "0x7f000001",
+      "0177.0.0.1",
+    ];
+
+    for (const host of loopbackHosts) {
+      expect(() => loadProductionX402V2Config({
+        ...baseEnv(),
+        DATABASE_URL: `postgresql://operator:placeholder@${host}:5432/netthouse?sslmode=verify-full`,
+      })).toThrow("remote PostgreSQL");
+      expect(() => loadProductionX402V2Config({
+        ...baseEnv(),
+        X402_V2_PRODUCTION_RPC_URL: `https://${host}/rpc`,
+      })).toThrow("must be an HTTPS URL");
+    }
   });
 
   it("rejects invalid asset, duplicate payout roles, and signer key/address mismatches", () => {

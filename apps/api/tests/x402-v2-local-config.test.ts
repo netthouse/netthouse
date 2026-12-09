@@ -56,6 +56,33 @@ describe("local x402 v2 configuration gate", () => {
     })).toThrow("loopback PostgreSQL database");
   });
 
+  it("recognizes the full IPv4 loopback range and IPv6 loopback spellings", () => {
+    for (const endpoint of [
+      { apiHost: "127.0.0.2", urlHost: "127.0.0.2" },
+      { apiHost: "127.255.255.255", urlHost: "127.255.255.255" },
+      { apiHost: "::1", urlHost: "[0:0:0:0:0:0:0:1]" },
+      { apiHost: "::ffff:127.0.0.1", urlHost: "[::ffff:127.0.0.1]" },
+      { apiHost: "localhost.", urlHost: "localhost." },
+      { apiHost: "api.localhost", urlHost: "api.localhost" },
+    ]) {
+      expect(loadLocalX402V2Config({
+        ...baseEnv,
+        API_HOST: endpoint.apiHost,
+        X402_V2_LOCAL_RPC_URL: `http://${endpoint.urlHost}:8545`,
+        DATABASE_URL: `postgresql://netthouse:netthouse_local@${endpoint.urlHost}:5432/netthouse`,
+      })).toBeDefined();
+    }
+  });
+
+  it("rejects non-canonical numeric host aliases instead of trusting DNS interpretation", () => {
+    for (const host of ["2130706433", "0x7f000001", "0177.0.0.1"]) {
+      expect(() => loadLocalX402V2Config({
+        ...baseEnv,
+        DATABASE_URL: `postgresql://user:password@${host}:5432/netthouse`,
+      })).toThrow("loopback PostgreSQL database");
+    }
+  });
+
   it("requires a dedicated 32-byte local encryption key", () => {
     expect(() => loadLocalX402V2Config({ ...baseEnv, X402_V2_LOCAL_SIGNED_TX_ENCRYPTION_KEY: "" })).toThrow(
       "X402_V2_LOCAL_SIGNED_TX_ENCRYPTION_KEY is required",

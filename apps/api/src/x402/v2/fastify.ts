@@ -54,6 +54,62 @@ export interface FeeSplitV2ResourceRoute {
   handle: (request: FastifyRequest, preflightData: unknown) => Promise<unknown> | unknown;
 }
 
+export interface FeeSplitSettleFailureRateLimit {
+  maxFailures: number;
+  windowMs: number;
+}
+
+interface SettleFailureBucket {
+  expiresAt: number;
+  failures: number;
+  inFlight: number;
+}
+
+function createSettleFailureLimiter(options?: FeeSplitSettleFailureRateLimit) {
+  const maxFailures = options?.maxFailures ?? 30;
+  const windowMs = options?.windowMs ?? 60_000;
+  if (!Number.isSafeInteger(maxFailures) || maxFailures < 1 || maxFailures > 10_000 ||
+      !Number.isSafeInteger(windowMs) || windowMs < 1_000 || windowMs > 3_600_000) {
+    throw new TypeError("Invalid x402 settle failure rate-limit policy");
+  }
+
+  const buckets = new Map<string, SettleFailureBucket>();
+  return {
+    windowMs,
+    acquire(source: string) {
+      const now = Date.now();
+      const key = source.trim().slice(0, 255) || "unknown";
+      let bucket = buckets.get(key);
+      if (bucket && bucket.expiresAt <= now) {
+        buckets.delete(key);
+        bucket = undefined;
+      }
+      if (!bucket) {
+        for (const [staleKey, staleBucket] of buckets) {
+          if (staleBucket.expiresAt <= now) buckets.delete(staleKey);
+        }
+        if (buckets.size >= 10_000) return undefined;
+        bucket = { expiresAt: now + windowMs, failures: 0, inFlight: 0 };
+        buckets.set(key, bucket);
+      }
+      if (bucket.failures + bucket.inFlight >= maxFailures) return undefined;
+
+      bucket.inFlight += 1;
+      let completed = false;
+      return {
+        complete(success: boolean) {
+          if (completed) return;
+          completed = true;
+          if (buckets.get(key) !== bucket) return;
+          bucket!.inFlight -= 1;
+          if (!success) bucket!.failures += 1;
+          if (bucket!.inFlight === 0 && bucket!.failures === 0) buckets.delete(key);
+        },
+      };
+    },
+  };
+}
+
 export interface FeeSplitV2FastifyOptions {
   network: Network;
   asset: `0x${string}`;
@@ -62,6 +118,7 @@ export interface FeeSplitV2FastifyOptions {
   facilitatorHandler: SchemeNetworkFacilitator;
   resource: FeeSplitV2ResourceRoute;
   facilitatorPrefix?: string;
+  settleFailureRateLimit?: FeeSplitSettleFailureRateLimit;
 }
 
 export async function registerFeeSplitV2Routes(
@@ -130,6 +187,7 @@ export async function registerFeeSplitV2Routes(
   );
 
   const facilitatorPrefix = options.facilitatorPrefix ?? FEE_SPLIT_FACILITATOR_PREFIX;
+  const settleFailureLimiter = createSettleFailureLimiter(options.settleFailureRateLimit);
   app.get(`${facilitatorPrefix}/supported`, async () => facilitator.getSupported());
   app.post(`${facilitatorPrefix}/verify`, async (request, reply) => {
     const input = parseFacilitatorRequest(request.body);
@@ -137,9 +195,24 @@ export async function registerFeeSplitV2Routes(
     return facilitator.verify(input.paymentPayload, input.paymentRequirements);
   });
   app.post(`${facilitatorPrefix}/settle`, async (request, reply) => {
-    const input = parseFacilitatorRequest(request.body);
-    if (!input) return reply.code(400).send({ error: "invalid_x402_v2_request" });
-    return facilitator.settle(input.paymentPayload, input.paymentRequirements);
+    const attempt = settleFailureLimiter.acquire(request.ip || request.socket.remoteAddress || "unknown");
+    if (!attempt) {
+      return reply
+        .header("Retry-After", String(Math.ceil(settleFailureLimiter.windowMs / 1_000)))
+        .code(429)
+        .send({ error: "x402_settle_rate_limited" });
+    }
+
+    let succeeded = false;
+    try {
+      const input = parseFacilitatorRequest(request.body);
+      if (!input) return reply.code(400).send({ error: "invalid_x402_v2_request" });
+      const result = await facilitator.settle(input.paymentPayload, input.paymentRequirements);
+      succeeded = result.success === true;
+      return result;
+    } finally {
+      attempt.complete(succeeded);
+    }
   });
 
   return { facilitator, resourceServer };
@@ -151,6 +224,7 @@ export interface LocalFeeSplitFastifyOptions {
   splitter: `0x${string}`;
   serverHandler: SchemeNetworkServer;
   facilitatorHandler: SchemeNetworkFacilitator;
+  settleFailureRateLimit?: FeeSplitSettleFailureRateLimit;
 }
 
 export async function registerLocalFeeSplitV2Routes(

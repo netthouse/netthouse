@@ -2,10 +2,12 @@ import {
   parseUnits,
   type Address,
 } from "viem";
+import { decodePaymentSignatureHeader } from "@x402/core/http";
 import type { LocalAccount } from "viem/accounts";
 import type {
   AssetAmount,
   Network,
+  PaymentPayload,
   PaymentRequirements,
   Price,
   SchemeNetworkServer,
@@ -14,6 +16,7 @@ import type {
 } from "@x402/core/types";
 import {
   FEE_SPLIT_ASSET_TRANSFER_METHOD,
+  feeQuoteEnvelopeSchema,
   MAX_FEE_BPS,
   USDC_EIP712_VERSION,
   hashPolicy,
@@ -21,22 +24,12 @@ import {
   parseNetworkChainId,
   randomQuoteSalt,
   signFeeQuote,
+  verifyFeeQuoteSignature,
   type FeeQuote,
   type FeeQuoteEnvelope,
 } from "./fee-split-quote.js";
 
 const RAW_UINT = /^(0|[1-9][0-9]{0,77})$/;
-
-function stableJson(value: unknown): string {
-  if (value === null || typeof value !== "object") {
-    return JSON.stringify(value) ?? "undefined";
-  }
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([key, nested]) => `${JSON.stringify(key)}:${stableJson(nested)}`);
-  return `{${entries.join(",")}}`;
-}
 
 export interface FeeSplitPolicy {
   seller: Address;
@@ -117,12 +110,69 @@ function feeQuoteForRequirement(
   };
 }
 
+function paymentPayloadForChallengeContext(context: SchemePaymentRequiredContext): PaymentPayload | undefined {
+  if (context.paymentPayload) return context.paymentPayload as PaymentPayload;
+  const transport = context.transportContext as {
+    request?: { paymentHeader?: unknown };
+  } | undefined;
+  const paymentHeader = transport?.request?.paymentHeader;
+  if (typeof paymentHeader !== "string" || paymentHeader.length === 0) return undefined;
+  try {
+    return decodePaymentSignatureHeader(paymentHeader);
+  } catch {
+    return undefined;
+  }
+}
+
+async function reusableQuoteForPayment(
+  context: SchemePaymentRequiredContext,
+  requirement: PaymentRequirements,
+  resourceUrl: string,
+  policy: FeeSplitPolicy,
+  options: FeeSplitServerOptions,
+  now: number,
+): Promise<FeeQuoteEnvelope | undefined> {
+  const payload = paymentPayloadForChallengeContext(context);
+  const accepted = payload?.accepted;
+  if (!accepted ||
+      accepted.scheme !== requirement.scheme ||
+      accepted.network !== requirement.network ||
+      accepted.amount !== requirement.amount ||
+      accepted.asset.toLowerCase() !== requirement.asset.toLowerCase() ||
+      accepted.payTo.toLowerCase() !== requirement.payTo.toLowerCase() ||
+      accepted.maxTimeoutSeconds !== requirement.maxTimeoutSeconds ||
+      accepted.extra?.assetTransferMethod !== FEE_SPLIT_ASSET_TRANSFER_METHOD ||
+      accepted.extra?.name !== options.assetDomainName ||
+      accepted.extra?.version !== USDC_EIP712_VERSION) {
+    return undefined;
+  }
+
+  const parsedEnvelope = feeQuoteEnvelopeSchema.safeParse(accepted.extra.feeSplitQuote);
+  if (!parsedEnvelope.success) return undefined;
+  const envelope = parsedEnvelope.data;
+  const quote = envelope.quote;
+  if (
+    quote.seller.toLowerCase() !== policy.seller.toLowerCase() ||
+    quote.feeRecipient.toLowerCase() !== policy.feeRecipient.toLowerCase() ||
+    quote.feeBps !== policy.feeBps ||
+    quote.gross !== requirement.amount ||
+    quote.token.toLowerCase() !== options.asset.toLowerCase() ||
+    quote.chainId !== String(parseNetworkChainId(options.network)) ||
+    quote.splitter.toLowerCase() !== options.splitter.toLowerCase() ||
+    quote.resourceHash.toLowerCase() !== hashResourceUrl(resourceUrl).toLowerCase() ||
+    quote.policyHash.toLowerCase() !== hashPolicy(policy.policyId, policy.policyVersion).toLowerCase() ||
+    BigInt(quote.expiry) <= BigInt(now) ||
+    !(await verifyFeeQuoteSignature(envelope, options.quoteSigner.address))
+  ) {
+    return undefined;
+  }
+  return envelope;
+}
+
 export function createFeeSplitServerHandler(
   options: FeeSplitServerOptions,
 ): SchemeNetworkServer {
   const networkChainId = parseNetworkChainId(options.network);
-  const quoteCache = new Map<string, Promise<FeeQuoteEnvelope>>();
-  const maxCachedQuotes = 256;
 
   return {
     scheme: "exact",
@@ -190,57 +240,31 @@ export function createFeeSplitServerHandler(
           resourceUrl: context.resourceInfo.url,
           requirements: requirement,
         });
-        const requirementExtra = { ...(requirement.extra ?? {}) };
-        delete requirementExtra.feeSplitQuote;
-        const cacheKey = stableJson({
-          resourceUrl: context.resourceInfo.url,
-          scheme: requirement.scheme,
-          network: requirement.network,
-          asset: requirement.asset.toLowerCase(),
-          amount: requirement.amount,
-          payTo: requirement.payTo.toLowerCase(),
-          maxTimeoutSeconds: requirement.maxTimeoutSeconds,
-          extra: requirementExtra,
-          policy: {
-            seller: policy.seller.toLowerCase(),
-            feeRecipient: policy.feeRecipient.toLowerCase(),
-            feeBps: policy.feeBps,
-            policyId: policy.policyId,
-            policyVersion: policy.policyVersion,
-          },
-        });
-
-        let envelope: FeeQuoteEnvelope | undefined;
-        const cached = quoteCache.get(cacheKey);
-        if (cached) {
-          const cachedEnvelope = await cached;
-          if (BigInt(cachedEnvelope.quote.expiry) > BigInt(now)) {
-            envelope = cachedEnvelope;
-          } else {
-            quoteCache.delete(cacheKey);
-          }
+        const reusableEnvelope = await reusableQuoteForPayment(
+          context,
+          requirement,
+          context.resourceInfo.url,
+          policy,
+          options,
+          now,
+        );
+        if (reusableEnvelope) {
+          return {
+            ...requirement,
+            extra: {
+              ...requirement.extra,
+              feeSplitQuote: reusableEnvelope,
+            },
+          };
         }
-        if (!envelope) {
-          if (quoteCache.size >= maxCachedQuotes) {
-            const oldestKey = quoteCache.keys().next().value;
-            if (oldestKey !== undefined) quoteCache.delete(oldestKey);
-          }
-          const quote = feeQuoteForRequirement(
-            requirement,
-            context.resourceInfo.url,
-            policy,
-            options,
-            now,
-          );
-          const quotePromise = signFeeQuote(quote, options.quoteSigner);
-          quoteCache.set(cacheKey, quotePromise);
-          try {
-            envelope = await quotePromise;
-          } catch (error) {
-            if (quoteCache.get(cacheKey) === quotePromise) quoteCache.delete(cacheKey);
-            throw error;
-          }
-        }
+        const quote = feeQuoteForRequirement(
+          requirement,
+          context.resourceInfo.url,
+          policy,
+          options,
+          now,
+        );
+        const envelope = await signFeeQuote(quote, options.quoteSigner);
         return {
           ...requirement,
           extra: {

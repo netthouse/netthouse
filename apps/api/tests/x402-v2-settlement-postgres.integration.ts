@@ -7,6 +7,7 @@ import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import postgres from "postgres";
+import type { SettleResponse } from "@x402/core/types";
 import {
   createPublicClient,
   createWalletClient,
@@ -547,6 +548,41 @@ describe("x402 fee-split outbox against isolated PostgreSQL 16", () => {
     await expect(assertProductionX402V2SchemaReady(query)).resolves.toBeUndefined();
   });
 
+  it("fails the startup schema gate when a required column type, nullability, or default drifts", async () => {
+    const db = sql;
+    if (!db) throw new Error("PostgreSQL client is not open");
+    const query = async (statement: string) => db.unsafe(statement);
+
+    await expect(assertProductionX402V2SchemaReady(query)).resolves.toBeUndefined();
+    await db.unsafe("ALTER TABLE x402_fee_split_settlements ALTER COLUMN request_hash DROP NOT NULL");
+    try {
+      await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
+        "Production x402 v2 database schema is not ready",
+      );
+    } finally {
+      await db.unsafe("ALTER TABLE x402_fee_split_settlements ALTER COLUMN request_hash SET NOT NULL");
+    }
+
+    await db.unsafe("ALTER TABLE x402_fee_split_settlements ALTER COLUMN safe_error_code TYPE varchar(101)");
+    try {
+      await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
+        "Production x402 v2 database schema is not ready",
+      );
+    } finally {
+      await db.unsafe("ALTER TABLE x402_fee_split_settlements ALTER COLUMN safe_error_code TYPE varchar(100)");
+    }
+
+    await db.unsafe("ALTER TABLE x402_fee_split_settlements ALTER COLUMN id DROP DEFAULT");
+    try {
+      await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
+        "Production x402 v2 database schema is not ready",
+      );
+    } finally {
+      await db.unsafe("ALTER TABLE x402_fee_split_settlements ALTER COLUMN id SET DEFAULT gen_random_uuid()");
+    }
+    await expect(assertProductionX402V2SchemaReady(query)).resolves.toBeUndefined();
+  });
+
   afterAll(async () => {
     await closeSql();
   });
@@ -937,6 +973,46 @@ describe("x402 fee-split outbox against isolated PostgreSQL 16", () => {
     } finally {
       await restartedSql.end({ timeout: 5 });
     }
+  });
+
+  it("does not charge the daily settlement cap for failed pre-broadcast authorizations", async () => {
+    const db = sql;
+    if (!db) throw new Error("PostgreSQL connection is not open");
+    const policy = {
+      maxDailySettlements: 1,
+      maxDailyGasWei: 1_000_000_000_000_000n,
+      maxGasPerSettlementWei: 500_000_000_000_000n,
+    };
+    const boundedStore = createFeeSplitSettlementDbStore(db as unknown as FeeSplitSettlementSqlClient, policy);
+    const failedCall = await makeCall();
+    const reservation = await boundedStore.reserve(failedCall);
+    if (reservation.kind !== "reserved") throw new Error("Expected a fresh reservation");
+
+    const failure: SettleResponse = {
+      success: false,
+      transaction: "",
+      network: failedCall.network,
+      payer: failedCall.authorization.from,
+      amount: failedCall.quote.gross,
+      errorReason: "splitter_simulation_failed",
+    };
+    expect(await boundedStore.markSimulationFailed({
+      fingerprint: reservation.record.fingerprint,
+      requestHash: reservation.record.requestHash,
+      reservationToken: reservation.reservationToken,
+      result: failure,
+    })).toBe(true);
+    const failedRows = await db.unsafe(
+      "SELECT status, transaction_hash FROM x402_fee_split_settlements WHERE fingerprint = $1",
+      [reservation.record.fingerprint],
+    );
+    expect(failedRows[0]).toMatchObject({
+      status: "failed",
+      transaction_hash: null,
+    });
+
+    const next = await boundedStore.reserve(await makeCall());
+    expect(next.kind).toBe("reserved");
   });
 
   it("serializes worst-case gas reservations across relayers and clients before prepared persistence", async () => {

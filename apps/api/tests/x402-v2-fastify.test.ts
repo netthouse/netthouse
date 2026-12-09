@@ -38,7 +38,10 @@ import {
 
 const TX_HASH = `0x${"c".repeat(64)}`;
 
-async function makeApp(adapterOverride?: FeeSplitSettlementAdapter) {
+async function makeApp(
+  adapterOverride?: FeeSplitSettlementAdapter,
+  settleFailureRateLimit?: { maxFailures: number; windowMs: number },
+) {
   const adapter: FeeSplitSettlementAdapter = adapterOverride ?? {
     simulate: vi.fn().mockResolvedValue(undefined),
     settle: vi.fn(async (call): Promise<SettleResponse> => ({
@@ -90,6 +93,7 @@ async function makeApp(adapterOverride?: FeeSplitSettlementAdapter) {
     splitter: SPLITTER,
     serverHandler,
     facilitatorHandler,
+    ...(settleFailureRateLimit ? { settleFailureRateLimit } : {}),
   });
   await app.ready();
   return { app, adapter };
@@ -255,6 +259,85 @@ describe("local x402 v2 Fastify bridge", () => {
       });
       expect(preflight.statusCode).toBe(204);
       expect(preflight.headers["access-control-allow-headers"]?.toLowerCase()).toContain("payment-signature");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("completes two independent same-buyer payments with fresh one-time quote nonces", async () => {
+    const { app, adapter } = await makeApp();
+    try {
+      const firstChallenge = await app.inject({ method: "GET", url: LOCAL_FEE_SPLIT_RESOURCE_PATH });
+      const firstClient = await makeClientPayload(String(firstChallenge.headers["payment-required"]));
+      const firstEnvelope = firstClient.paymentRequired.accepts[0]?.extra?.feeSplitQuote as { quote: { salt: string } };
+      const firstPaid = await app.inject({
+        method: "GET",
+        url: LOCAL_FEE_SPLIT_RESOURCE_PATH,
+        headers: firstClient.httpClient.encodePaymentSignatureHeader(firstClient.payload),
+      });
+
+      const secondChallenge = await app.inject({ method: "GET", url: LOCAL_FEE_SPLIT_RESOURCE_PATH });
+      const secondClient = await makeClientPayload(String(secondChallenge.headers["payment-required"]));
+      const secondEnvelope = secondClient.paymentRequired.accepts[0]?.extra?.feeSplitQuote as { quote: { salt: string } };
+      const secondPaid = await app.inject({
+        method: "GET",
+        url: LOCAL_FEE_SPLIT_RESOURCE_PATH,
+        headers: secondClient.httpClient.encodePaymentSignatureHeader(secondClient.payload),
+      });
+
+      expect(firstChallenge.statusCode).toBe(402);
+      expect(secondChallenge.statusCode).toBe(402);
+      expect(firstEnvelope.quote.salt).not.toBe(secondEnvelope.quote.salt);
+      expect(firstClient.payload.payload.authorization.from).toBe(BUYER_ACCOUNT.address);
+      expect(secondClient.payload.payload.authorization.from).toBe(BUYER_ACCOUNT.address);
+      expect(firstClient.payload.payload.authorization.nonce).not.toBe(secondClient.payload.payload.authorization.nonce);
+      expect(firstPaid.statusCode).toBe(200);
+      expect(decodePaymentResponseHeader(String(firstPaid.headers["payment-response"]))).toMatchObject({ success: true });
+      expect(secondPaid.statusCode).toBe(200);
+      expect(decodePaymentResponseHeader(String(secondPaid.headers["payment-response"]))).toMatchObject({ success: true });
+      expect(adapter.settle).toHaveBeenCalledTimes(2);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("rate-limits repeated failed public settlement attempts by source address", async () => {
+    const adapter: FeeSplitSettlementAdapter = {
+      simulate: vi.fn().mockResolvedValue(undefined),
+      settle: vi.fn(async (call): Promise<SettleResponse> => ({
+        success: false,
+        transaction: "",
+        network: call.network,
+        payer: call.authorization.from,
+        amount: call.quote.gross,
+        errorReason: "splitter_simulation_failed",
+      })),
+    };
+    const { app } = await makeApp(adapter, { maxFailures: 1, windowMs: 60_000 });
+    try {
+      const challenge = await app.inject({ method: "GET", url: LOCAL_FEE_SPLIT_RESOURCE_PATH });
+      const { payload } = await makeClientPayload(String(challenge.headers["payment-required"]));
+      const settleRequest = {
+        x402Version: 2,
+        paymentPayload: payload,
+        paymentRequirements: payload.accepted,
+      };
+      const first = await app.inject({
+        method: "POST",
+        url: `${FEE_SPLIT_FACILITATOR_PREFIX}/settle`,
+        payload: settleRequest,
+      });
+      const second = await app.inject({
+        method: "POST",
+        url: `${FEE_SPLIT_FACILITATOR_PREFIX}/settle`,
+        payload: settleRequest,
+      });
+
+      expect(first.statusCode).toBe(200);
+      expect(first.json()).toMatchObject({ success: false });
+      expect(second.statusCode).toBe(429);
+      expect(second.json()).toEqual({ error: "x402_settle_rate_limited" });
+      expect(adapter.settle).toHaveBeenCalledOnce();
     } finally {
       await app.close();
     }

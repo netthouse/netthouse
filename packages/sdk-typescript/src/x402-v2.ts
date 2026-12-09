@@ -35,6 +35,20 @@ const ADDRESS = /^0x[a-f0-9]{40}$/i;
 const RAW_UINT = /^(0|[1-9][0-9]{0,77})$/;
 const SIGNATURE_65 = /^0x[a-f0-9]{130}$/i;
 
+function canonicalResourceUrl(value: string): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new TypeError("x402 challenge resource URL must be an absolute HTTP URL");
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) {
+    throw new TypeError("x402 challenge resource URL must be an absolute HTTP URL without credentials");
+  }
+  url.hash = "";
+  return url.href;
+}
+
 export const feeQuoteSchema = z.object({
   seller: z.string().regex(ADDRESS),
   feeRecipient: z.string().regex(ADDRESS),
@@ -410,7 +424,8 @@ export class NetthouseX402V2Client {
 
   async fetch(input: Request | URL | string, init?: RequestInit): Promise<NetthouseX402V2FetchResult> {
     const originalRequest = new Request(input, init);
-    const initialResponse = await this.fetchImpl(originalRequest.clone());
+    const initialRequest = new Request(originalRequest.clone(), { redirect: "manual" });
+    const initialResponse = await this.fetchImpl(initialRequest);
     if (initialResponse.status !== 402) {
       return { response: initialResponse, paid: false };
     }
@@ -421,12 +436,22 @@ export class NetthouseX402V2Client {
     const paymentRequired: PaymentRequired = this.httpClient.getPaymentRequiredResponse(
       (name) => initialResponse.headers.get(name),
     );
+    const requestedUrl = canonicalResourceUrl(originalRequest.url);
+    const responseUrl = canonicalResourceUrl(initialResponse.url || originalRequest.url);
+    const challengeUrl = canonicalResourceUrl(paymentRequired.resource.url);
+    if (responseUrl !== requestedUrl) {
+      throw new TypeError("x402 payment challenge cannot be accepted after a redirect");
+    }
+    if (challengeUrl !== requestedUrl) {
+      throw new TypeError("x402 challenge resource URL does not match the requested URL");
+    }
+
     const paymentPayload: PaymentPayload = await this.httpClient.createPaymentPayload(paymentRequired);
     const paymentHeaders = this.httpClient.encodePaymentSignatureHeader(paymentPayload);
     const headers = new Headers(originalRequest.headers);
     for (const [name, value] of Object.entries(paymentHeaders)) headers.set(name, value);
 
-    const paidRequest = new Request(originalRequest.clone(), { headers });
+    const paidRequest = new Request(originalRequest.clone(), { headers, redirect: "manual" });
     const response = await this.fetchImpl(paidRequest);
     const settlementHeader = response.headers.get("PAYMENT-RESPONSE");
     const settlement = settlementHeader ? decodePaymentResponseHeader(settlementHeader) : undefined;

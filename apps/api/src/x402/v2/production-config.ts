@@ -1,6 +1,7 @@
 import { isAddress, keccak256, parseUnits, type Address, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { LocalAccount } from "viem/accounts";
+import { isLoopbackOrLegacyIpv4Host } from "./network-host.js";
 import { createKeyringSignedTransactionCipherFromEnv } from "./signed-transaction-keyring.js";
 import type { SignedTransactionCipher } from "./signed-transaction-cipher.js";
 
@@ -11,7 +12,6 @@ const ADDRESS_PATTERN = /^0x[a-f0-9]{40}$/i;
 const PRIVATE_KEY_PATTERN = /^0x[a-f0-9]{64}$/i;
 const HASH_PATTERN = /^0x[a-f0-9]{64}$/i;
 const SECP256K1_ORDER = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
 const TOKEN_ABI = [
   { type: "function", name: "name", stateMutability: "view", inputs: [], outputs: [{ type: "string" }] },
@@ -66,21 +66,84 @@ export interface ProductionX402V2ChainReader {
   }): Promise<unknown>;
 }
 
-const REQUIRED_PRODUCTION_X402_V2_SCHEMA_COLUMNS: Readonly<Record<string, readonly string[]>> = {
-  x402_fee_split_settlements: [
-    "id", "fingerprint", "request_hash", "reservation_token", "status", "network", "quote_id",
-    "payer_address", "seller_address", "fee_recipient_address", "token_address", "splitter_address",
-    "gross_raw", "fee_bps", "resource_hash", "policy_hash", "transaction_hash", "receipt_block_number",
-    "receipt_block_hash", "result", "safe_error_code", "created_at", "updated_at", "submitted_at",
-    "completed_at", "outbox_version", "transaction_chain_id", "relayer_address", "relayer_nonce",
-    "transaction_plan", "encrypted_signed_transaction", "prepared_at", "gas_cost_raw",
-    "total_fee_reserve_raw", "actual_l2_fee_raw", "actual_l1_fee_raw", "actual_operator_fee_raw",
-    "actual_total_fee_raw",
-  ],
-  x402_fee_split_reconciliation_leases: [
-    "lease_key", "owner_token", "lease_expires_at", "updated_at",
-  ],
-};
+type RequiredSchemaColumn = readonly [
+  tableName: string,
+  columnName: string,
+  dataType: string,
+  udtName: string,
+  isNullable: boolean,
+  characterMaximumLength: number | null,
+  numericPrecision: number | null,
+  numericScale: number | null,
+  columnDefault: string | null,
+];
+
+const requiredSchemaColumn = (
+  tableName: string,
+  columnName: string,
+  dataType: string,
+  udtName: string,
+  isNullable: boolean,
+  characterMaximumLength: number | null = null,
+  numericPrecision: number | null = null,
+  numericScale: number | null = null,
+  columnDefault: string | null = null,
+): RequiredSchemaColumn => [
+  tableName,
+  columnName,
+  dataType,
+  udtName,
+  isNullable,
+  characterMaximumLength,
+  numericPrecision,
+  numericScale,
+  columnDefault,
+];
+
+const REQUIRED_PRODUCTION_X402_V2_SCHEMA_COLUMNS: readonly RequiredSchemaColumn[] = [
+  requiredSchemaColumn("x402_fee_split_settlements", "id", "uuid", "uuid", false, null, null, null, "gen_random_uuid()"),
+  requiredSchemaColumn("x402_fee_split_settlements", "fingerprint", "character varying", "varchar", false, 64),
+  requiredSchemaColumn("x402_fee_split_settlements", "request_hash", "character varying", "varchar", false, 64),
+  requiredSchemaColumn("x402_fee_split_settlements", "reservation_token", "uuid", "uuid", false),
+  requiredSchemaColumn("x402_fee_split_settlements", "status", "character varying", "varchar", false, 16, null, null, "'reserved'::character varying"),
+  requiredSchemaColumn("x402_fee_split_settlements", "network", "character varying", "varchar", false, 80),
+  requiredSchemaColumn("x402_fee_split_settlements", "quote_id", "character varying", "varchar", false, 66),
+  requiredSchemaColumn("x402_fee_split_settlements", "payer_address", "character varying", "varchar", false, 42),
+  requiredSchemaColumn("x402_fee_split_settlements", "seller_address", "character varying", "varchar", false, 42),
+  requiredSchemaColumn("x402_fee_split_settlements", "fee_recipient_address", "character varying", "varchar", false, 42),
+  requiredSchemaColumn("x402_fee_split_settlements", "token_address", "character varying", "varchar", false, 42),
+  requiredSchemaColumn("x402_fee_split_settlements", "splitter_address", "character varying", "varchar", false, 42),
+  requiredSchemaColumn("x402_fee_split_settlements", "gross_raw", "numeric", "numeric", false, null, 78, 0),
+  requiredSchemaColumn("x402_fee_split_settlements", "fee_bps", "integer", "int4", false, null, 32, 0),
+  requiredSchemaColumn("x402_fee_split_settlements", "resource_hash", "character varying", "varchar", false, 66),
+  requiredSchemaColumn("x402_fee_split_settlements", "policy_hash", "character varying", "varchar", false, 66),
+  requiredSchemaColumn("x402_fee_split_settlements", "transaction_hash", "character varying", "varchar", true, 66),
+  requiredSchemaColumn("x402_fee_split_settlements", "receipt_block_number", "numeric", "numeric", true, null, 78, 0),
+  requiredSchemaColumn("x402_fee_split_settlements", "receipt_block_hash", "character varying", "varchar", true, 66),
+  requiredSchemaColumn("x402_fee_split_settlements", "result", "jsonb", "jsonb", true),
+  requiredSchemaColumn("x402_fee_split_settlements", "safe_error_code", "character varying", "varchar", true, 100),
+  requiredSchemaColumn("x402_fee_split_settlements", "created_at", "timestamp with time zone", "timestamptz", false, null, null, null, "now()"),
+  requiredSchemaColumn("x402_fee_split_settlements", "updated_at", "timestamp with time zone", "timestamptz", false, null, null, null, "now()"),
+  requiredSchemaColumn("x402_fee_split_settlements", "submitted_at", "timestamp with time zone", "timestamptz", true),
+  requiredSchemaColumn("x402_fee_split_settlements", "completed_at", "timestamp with time zone", "timestamptz", true),
+  requiredSchemaColumn("x402_fee_split_settlements", "outbox_version", "integer", "int4", true, null, 32, 0),
+  requiredSchemaColumn("x402_fee_split_settlements", "transaction_chain_id", "numeric", "numeric", true, null, 78, 0),
+  requiredSchemaColumn("x402_fee_split_settlements", "relayer_address", "character varying", "varchar", true, 42),
+  requiredSchemaColumn("x402_fee_split_settlements", "relayer_nonce", "numeric", "numeric", true, null, 78, 0),
+  requiredSchemaColumn("x402_fee_split_settlements", "transaction_plan", "jsonb", "jsonb", true),
+  requiredSchemaColumn("x402_fee_split_settlements", "encrypted_signed_transaction", "character varying", "varchar", true, 16384),
+  requiredSchemaColumn("x402_fee_split_settlements", "prepared_at", "timestamp with time zone", "timestamptz", true),
+  requiredSchemaColumn("x402_fee_split_settlements", "gas_cost_raw", "numeric", "numeric", true, null, 78, 0),
+  requiredSchemaColumn("x402_fee_split_settlements", "total_fee_reserve_raw", "numeric", "numeric", true, null, 78, 0),
+  requiredSchemaColumn("x402_fee_split_settlements", "actual_l2_fee_raw", "numeric", "numeric", true, null, 78, 0),
+  requiredSchemaColumn("x402_fee_split_settlements", "actual_l1_fee_raw", "numeric", "numeric", true, null, 78, 0),
+  requiredSchemaColumn("x402_fee_split_settlements", "actual_operator_fee_raw", "numeric", "numeric", true, null, 78, 0),
+  requiredSchemaColumn("x402_fee_split_settlements", "actual_total_fee_raw", "numeric", "numeric", true, null, 78, 0),
+  requiredSchemaColumn("x402_fee_split_reconciliation_leases", "lease_key", "character varying", "varchar", false, 32),
+  requiredSchemaColumn("x402_fee_split_reconciliation_leases", "owner_token", "uuid", "uuid", false),
+  requiredSchemaColumn("x402_fee_split_reconciliation_leases", "lease_expires_at", "timestamp with time zone", "timestamptz", false),
+  requiredSchemaColumn("x402_fee_split_reconciliation_leases", "updated_at", "timestamp with time zone", "timestamptz", false, null, null, null, "now()"),
+];
 
 const REQUIRED_PRODUCTION_X402_V2_SCHEMA_UNIQUE_INDEXES = [
   ["x402_fee_split_settlements", "x402_fee_split_settlements_fingerprint_unique", ["fingerprint"], null],
@@ -106,11 +169,19 @@ const REQUIRED_PRODUCTION_X402_V2_SCHEMA_CONSTRAINTS = [
   ["x402_fee_split_reconciliation_leases", "x402_fee_split_reconciliation_leases_singleton_key_check", "c", "CHECK (lease_key::text = 'global'::text)"],
 ] as const;
 
-const REQUIRED_PRODUCTION_X402_V2_SCHEMA_VALUES = Object.entries(REQUIRED_PRODUCTION_X402_V2_SCHEMA_COLUMNS)
-  .flatMap(([tableName, columns]) => columns.map((columnName) => `('${tableName}', '${columnName}')`))
+const sqlTextLiteral = (value: string): string => `'${value.replaceAll("'", "''")}'`;
+
+const REQUIRED_PRODUCTION_X402_V2_SCHEMA_VALUES = REQUIRED_PRODUCTION_X402_V2_SCHEMA_COLUMNS
+  .map(([tableName, columnName]) => `(${sqlTextLiteral(tableName)}, ${sqlTextLiteral(columnName)})`)
   .join(",\n    ");
 
-const sqlTextLiteral = (value: string): string => `'${value.replaceAll("'", "''")}'`;
+const REQUIRED_PRODUCTION_X402_V2_SCHEMA_DEFINITION_VALUES = REQUIRED_PRODUCTION_X402_V2_SCHEMA_COLUMNS
+  .map(([tableName, columnName, dataType, udtName, isNullable, characterMaximumLength, numericPrecision, numericScale, columnDefault]) =>
+    `(${sqlTextLiteral(tableName)}, ${sqlTextLiteral(columnName)}, ${sqlTextLiteral(dataType)}, ${sqlTextLiteral(udtName)}, ` +
+    `${isNullable ? "TRUE" : "FALSE"}, ${characterMaximumLength ?? "NULL::integer"}, ` +
+    `${numericPrecision ?? "NULL::integer"}, ${numericScale ?? "NULL::integer"}, ` +
+    `${columnDefault === null ? "NULL::text" : sqlTextLiteral(columnDefault)})`)
+  .join(",\n    ");
 
 const REQUIRED_PRODUCTION_X402_V2_SCHEMA_INDEX_VALUES = REQUIRED_PRODUCTION_X402_V2_SCHEMA_UNIQUE_INDEXES
   .map(([tableName, indexName, keyColumns, predicate]) =>
@@ -126,6 +197,11 @@ const REQUIRED_PRODUCTION_X402_V2_SCHEMA_CONSTRAINT_VALUES = REQUIRED_PRODUCTION
 const PRODUCTION_X402_V2_SCHEMA_READINESS_QUERY = `
   WITH required_columns (table_name, column_name) AS (
     VALUES ${REQUIRED_PRODUCTION_X402_V2_SCHEMA_VALUES}
+  ), required_column_definitions (
+    table_name, column_name, data_type, udt_name, is_nullable,
+    character_maximum_length, numeric_precision, numeric_scale, column_default
+  ) AS (
+    VALUES ${REQUIRED_PRODUCTION_X402_V2_SCHEMA_DEFINITION_VALUES}
   ), required_unique_indexes (table_name, index_name, key_columns, predicate) AS (
     VALUES ${REQUIRED_PRODUCTION_X402_V2_SCHEMA_INDEX_VALUES}
   ), required_constraints (table_name, constraint_name, constraint_type, constraint_definition) AS (
@@ -140,6 +216,21 @@ const PRODUCTION_X402_V2_SCHEMA_READINESS_QUERY = `
         AND installed.table_name = required.table_name
         AND installed.column_name = required.column_name
    )
+  UNION ALL
+  SELECT required.table_name, required.column_name
+    FROM required_column_definitions AS required
+    LEFT JOIN information_schema.columns AS installed
+      ON installed.table_schema = current_schema()
+     AND installed.table_name = required.table_name
+     AND installed.column_name = required.column_name
+   WHERE installed.column_name IS NULL
+      OR installed.data_type IS DISTINCT FROM required.data_type
+      OR installed.udt_name IS DISTINCT FROM required.udt_name
+      OR (installed.is_nullable = 'YES') IS DISTINCT FROM required.is_nullable
+      OR installed.character_maximum_length IS DISTINCT FROM required.character_maximum_length
+      OR installed.numeric_precision IS DISTINCT FROM required.numeric_precision
+      OR installed.numeric_scale IS DISTINCT FROM required.numeric_scale
+      OR installed.column_default IS DISTINCT FROM required.column_default
   UNION ALL
   SELECT required.table_name, required.index_name
     FROM required_unique_indexes AS required
@@ -250,7 +341,7 @@ function httpsRpcUrl(value: string): string {
   } catch {
     throw new Error("X402_V2_PRODUCTION_RPC_URL must be an HTTPS URL");
   }
-  if (url.protocol !== "https:" || LOOPBACK_HOSTS.has(url.hostname) || url.username || url.password) {
+  if (url.protocol !== "https:" || isLoopbackOrLegacyIpv4Host(url.hostname) || url.username || url.password) {
     throw new Error("X402_V2_PRODUCTION_RPC_URL must be an HTTPS URL and must not contain URL user-info");
   }
   return url.toString();
@@ -266,7 +357,7 @@ function tlsDatabaseUrl(value: string): string {
   const sslModes = url.searchParams.getAll("sslmode").map((mode) => mode.toLowerCase());
   if (
     (url.protocol !== "postgres:" && url.protocol !== "postgresql:") ||
-    !url.hostname || LOOPBACK_HOSTS.has(url.hostname) ||
+    !url.hostname || isLoopbackOrLegacyIpv4Host(url.hostname) ||
     sslModes.length !== 1 || sslModes[0] !== "verify-full"
   ) {
     throw new Error("DATABASE_URL must use remote PostgreSQL with exactly one sslmode=verify-full parameter");

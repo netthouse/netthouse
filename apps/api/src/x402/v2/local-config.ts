@@ -2,12 +2,12 @@ import { privateKeyToAccount } from "viem/accounts";
 import type { Address, Hex } from "viem";
 import type { LocalAccount } from "viem/accounts";
 import { LOCAL_X402_V2_NETWORK } from "./fastify.js";
+import { isLoopbackHost } from "./network-host.js";
 import { parseSignedTransactionEncryptionKey } from "./signed-transaction-cipher.js";
 
 const ADDRESS_PATTERN = /^0x[a-f0-9]{40}$/i;
 const PRIVATE_KEY_PATTERN = /^0x[a-f0-9]{64}$/i;
 const SECP256K1_ORDER = BigInt("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141");
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
 export interface LocalX402V2Config {
   network: typeof LOCAL_X402_V2_NETWORK;
@@ -66,7 +66,7 @@ function assertLoopbackRpc(value: string): string {
   }
   if (
     url.protocol !== "http:" ||
-    !LOOPBACK_HOSTS.has(url.hostname) ||
+    !isLoopbackHost(url.hostname) ||
     url.username ||
     url.password ||
     url.pathname !== "/" ||
@@ -87,7 +87,7 @@ function assertLoopbackDatabaseUrl(value: string): string {
   }
   if (
     (url.protocol !== "postgres:" && url.protocol !== "postgresql:") ||
-    !LOOPBACK_HOSTS.has(url.hostname) ||
+    !isLoopbackHost(url.hostname) ||
     !url.pathname || url.pathname === "/" ||
     url.search || url.hash
   ) {
@@ -103,7 +103,7 @@ export function loadLocalX402V2Config(
   if (env.NODE_ENV !== "development") {
     throw new Error("Local x402 v2 can only be enabled with NODE_ENV=development");
   }
-  if (!LOOPBACK_HOSTS.has(env.API_HOST?.trim() ?? "0.0.0.0")) {
+  if (!isLoopbackHost(env.API_HOST?.trim() ?? "0.0.0.0")) {
     throw new Error("Local x402 v2 requires API_HOST to be 127.0.0.1, localhost, or ::1");
   }
   if (env.X402_V2_LOCAL_NETWORK && env.X402_V2_LOCAL_NETWORK !== LOCAL_X402_V2_NETWORK) {
