@@ -476,7 +476,7 @@ describe("x402 fee-split outbox against isolated PostgreSQL 16", () => {
     await sql.unsafe("TRUNCATE TABLE x402_fee_split_settlements, x402_fee_split_reconciliation_leases");
   });
 
-  it("fails the startup schema gate when a required unique index or lease constraint is missing", async () => {
+  it("fails the startup schema gate when required indexes or constraints are missing or misdefined", async () => {
     if (!sql) throw new Error("PostgreSQL client is not open");
     const query = async (statement: string) => sql!.unsafe(statement);
 
@@ -492,12 +492,55 @@ describe("x402 fee-split outbox against isolated PostgreSQL 16", () => {
         WHERE relayer_nonce IS NOT NULL`);
     }
 
+    await sql.unsafe("DROP INDEX x402_fee_split_settlements_relayer_nonce_unique");
+    try {
+      await sql.unsafe(`CREATE UNIQUE INDEX x402_fee_split_settlements_relayer_nonce_unique
+        ON x402_fee_split_settlements USING btree (status)
+        WHERE relayer_nonce IS NOT NULL`);
+      await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
+        "Production x402 v2 database schema is not ready",
+      );
+    } finally {
+      await sql.unsafe("DROP INDEX IF EXISTS x402_fee_split_settlements_relayer_nonce_unique");
+      await sql.unsafe(`CREATE UNIQUE INDEX x402_fee_split_settlements_relayer_nonce_unique
+        ON x402_fee_split_settlements USING btree (transaction_chain_id, relayer_address, relayer_nonce)
+        WHERE relayer_nonce IS NOT NULL`);
+    }
+
+    await sql.unsafe("DROP INDEX x402_fee_split_settlements_tx_hash_unique");
+    try {
+      await sql.unsafe(`CREATE UNIQUE INDEX x402_fee_split_settlements_tx_hash_unique
+        ON x402_fee_split_settlements USING btree (transaction_hash)
+        WHERE transaction_hash IS NULL`);
+      await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
+        "Production x402 v2 database schema is not ready",
+      );
+    } finally {
+      await sql.unsafe("DROP INDEX IF EXISTS x402_fee_split_settlements_tx_hash_unique");
+      await sql.unsafe(`CREATE UNIQUE INDEX x402_fee_split_settlements_tx_hash_unique
+        ON x402_fee_split_settlements USING btree (transaction_hash)
+        WHERE transaction_hash IS NOT NULL`);
+    }
+
     await sql.unsafe("ALTER TABLE x402_fee_split_reconciliation_leases DROP CONSTRAINT x402_fee_split_reconciliation_leases_singleton_key_check");
     try {
       await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
         "Production x402 v2 database schema is not ready",
       );
     } finally {
+      await sql.unsafe(`ALTER TABLE x402_fee_split_reconciliation_leases
+        ADD CONSTRAINT x402_fee_split_reconciliation_leases_singleton_key_check CHECK (lease_key = 'global')`);
+    }
+
+    await sql.unsafe("ALTER TABLE x402_fee_split_reconciliation_leases DROP CONSTRAINT x402_fee_split_reconciliation_leases_singleton_key_check");
+    try {
+      await sql.unsafe(`ALTER TABLE x402_fee_split_reconciliation_leases
+        ADD CONSTRAINT x402_fee_split_reconciliation_leases_singleton_key_check CHECK (true)`);
+      await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
+        "Production x402 v2 database schema is not ready",
+      );
+    } finally {
+      await sql.unsafe("ALTER TABLE x402_fee_split_reconciliation_leases DROP CONSTRAINT IF EXISTS x402_fee_split_reconciliation_leases_singleton_key_check");
       await sql.unsafe(`ALTER TABLE x402_fee_split_reconciliation_leases
         ADD CONSTRAINT x402_fee_split_reconciliation_leases_singleton_key_check CHECK (lease_key = 'global')`);
     }

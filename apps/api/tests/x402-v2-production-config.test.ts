@@ -21,7 +21,7 @@ function baseEnv(): NodeJS.ProcessEnv {
     X402_V2_PRODUCTION_ENABLED: "true",
     X402_V2_PRODUCTION_NETWORK: "eip155:8453",
     X402_V2_PRODUCTION_RPC_URL: "https://rpc.example.invalid/v1/not-a-real-secret",
-    DATABASE_URL: "postgresql://operator:placeholder@db.example.invalid:5432/netthouse?sslmode=require",
+    DATABASE_URL: "postgresql://operator:placeholder@db.example.invalid:5432/netthouse?sslmode=verify-full",
     X402_V2_PRODUCTION_SPLITTER_ADDRESS: getAddress("0x00000000000000000000000000000000000000a1"),
     X402_V2_PRODUCTION_SPLITTER_CODE_HASH: keccak256(SPLITTER_CODE),
     X402_V2_PRODUCTION_SELLER_ADDRESS: getAddress("0x00000000000000000000000000000000000000a2"),
@@ -93,6 +93,10 @@ describe("Base Mainnet x402 v2 production gate", () => {
       expect(statement).toContain("pg_catalog.pg_index");
       expect(statement).toContain("pg_catalog.pg_constraint");
       expect(statement).toContain("installed.indisunique");
+      expect(statement).toContain("installed.indnkeyatts");
+      expect(statement).toContain("installed.indnatts");
+      expect(statement).toContain("pg_catalog.pg_get_expr");
+      expect(statement).toContain("pg_catalog.pg_get_constraintdef");
       expect(statement).toContain("installed.convalidated");
       for (const [tableName, columnName] of requiredColumns) {
         expect(statement).toContain(`('${tableName}', '${columnName}')`);
@@ -171,7 +175,7 @@ describe("Base Mainnet x402 v2 production gate", () => {
     expect(config?.signedTransactionCipher).toBeDefined();
   });
 
-  it("requires Production mode, Base Mainnet, HTTPS RPC, and TLS PostgreSQL", () => {
+  it("requires Production mode, Base Mainnet, HTTPS RPC, and certificate-verified PostgreSQL TLS", () => {
     expect(() => loadProductionX402V2Config({ ...baseEnv(), NODE_ENV: "development" })).toThrow(
       "requires NODE_ENV=production",
     );
@@ -184,7 +188,19 @@ describe("Base Mainnet x402 v2 production gate", () => {
     expect(() => loadProductionX402V2Config({
       ...baseEnv(),
       DATABASE_URL: "postgresql://operator:placeholder@db.example.invalid:5432/netthouse",
-    })).toThrow("must use remote PostgreSQL with sslmode");
+    })).toThrow("exactly one sslmode=verify-full parameter");
+    expect(() => loadProductionX402V2Config({
+      ...baseEnv(),
+      DATABASE_URL: "postgresql://operator:placeholder@db.example.invalid:5432/netthouse?sslmode=require",
+    })).toThrow("exactly one sslmode=verify-full parameter");
+    expect(() => loadProductionX402V2Config({
+      ...baseEnv(),
+      DATABASE_URL: "postgresql://operator:placeholder@db.example.invalid:5432/netthouse?sslmode=verify-ca",
+    })).toThrow("exactly one sslmode=verify-full parameter");
+    expect(() => loadProductionX402V2Config({
+      ...baseEnv(),
+      DATABASE_URL: "postgresql://operator:placeholder@db.example.invalid:5432/netthouse?sslmode=verify-full&sslmode=require",
+    })).toThrow("exactly one sslmode=verify-full parameter");
   });
 
   it("rejects invalid asset, duplicate payout roles, and signer key/address mismatches", () => {

@@ -83,47 +83,52 @@ const REQUIRED_PRODUCTION_X402_V2_SCHEMA_COLUMNS: Readonly<Record<string, readon
 };
 
 const REQUIRED_PRODUCTION_X402_V2_SCHEMA_UNIQUE_INDEXES = [
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_fingerprint_unique"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_tx_hash_unique"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_relayer_nonce_unique"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_fingerprint_unique", ["fingerprint"], null],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_tx_hash_unique", ["transaction_hash"], "transaction_hash IS NOT NULL"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_relayer_nonce_unique", ["transaction_chain_id", "relayer_address", "relayer_nonce"], "relayer_nonce IS NOT NULL"],
 ] as const;
 
 const REQUIRED_PRODUCTION_X402_V2_SCHEMA_CONSTRAINTS = [
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_pkey", "p"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_status_check", "c"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_fingerprint_check", "c"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_address_check", "c"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_hash_check", "c"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_amount_check", "c"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_receipt_check", "c"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_outbox_version_check", "c"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_relayer_plan_check", "c"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_prepared_outbox_check", "c"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_gas_cost_check", "c"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_total_fee_reserve_check", "c"],
-  ["x402_fee_split_settlements", "x402_fee_split_settlements_actual_fee_components_check", "c"],
-  ["x402_fee_split_reconciliation_leases", "x402_fee_split_reconciliation_leases_pkey", "p"],
-  ["x402_fee_split_reconciliation_leases", "x402_fee_split_reconciliation_leases_singleton_key_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_pkey", "p", "PRIMARY KEY (id)"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_status_check", "c", "CHECK (status::text = ANY (ARRAY['reserved'::character varying, 'prepared'::character varying, 'submitted'::character varying, 'confirmed'::character varying, 'failed'::character varying, 'unknown'::character varying]::text[]))"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_fingerprint_check", "c", "CHECK (fingerprint::text ~ '^[a-fA-F0-9]{64}$'::text AND request_hash::text ~ '^[a-fA-F0-9]{64}$'::text)"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_address_check", "c", "CHECK (payer_address::text ~ '^0x[a-fA-F0-9]{40}$'::text AND seller_address::text ~ '^0x[a-fA-F0-9]{40}$'::text AND fee_recipient_address::text ~ '^0x[a-fA-F0-9]{40}$'::text AND token_address::text ~ '^0x[a-fA-F0-9]{40}$'::text AND splitter_address::text ~ '^0x[a-fA-F0-9]{40}$'::text)"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_hash_check", "c", "CHECK (quote_id::text ~ '^0x[a-fA-F0-9]{64}$'::text AND resource_hash::text ~ '^0x[a-fA-F0-9]{64}$'::text AND policy_hash::text ~ '^0x[a-fA-F0-9]{64}$'::text AND (transaction_hash IS NULL OR transaction_hash::text ~ '^0x[a-fA-F0-9]{64}$'::text))"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_amount_check", "c", "CHECK (gross_raw > 0::numeric AND fee_bps >= 0 AND fee_bps <= 10000)"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_receipt_check", "c", "CHECK ((receipt_block_number IS NULL OR receipt_block_number >= 0::numeric) AND (receipt_block_hash IS NULL OR receipt_block_hash::text ~ '^0x[a-fA-F0-9]{64}$'::text))"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_outbox_version_check", "c", "CHECK (outbox_version IS NULL OR outbox_version = 1)"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_relayer_plan_check", "c", "CHECK ((transaction_chain_id IS NULL OR transaction_chain_id > 0::numeric) AND (relayer_address IS NULL OR relayer_address::text ~ '^0x[a-fA-F0-9]{40}$'::text) AND (relayer_nonce IS NULL OR relayer_nonce >= 0::numeric) AND (outbox_version <> 1 OR transaction_hash IS NULL OR transaction_chain_id IS NOT NULL AND relayer_address IS NOT NULL AND relayer_nonce IS NOT NULL AND transaction_plan IS NOT NULL))"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_prepared_outbox_check", "c", "CHECK (status::text <> 'prepared'::text OR outbox_version = 1 AND transaction_hash IS NOT NULL AND encrypted_signed_transaction IS NOT NULL AND prepared_at IS NOT NULL)"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_gas_cost_check", "c", "CHECK (gas_cost_raw IS NULL OR gas_cost_raw >= 0::numeric)"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_total_fee_reserve_check", "c", "CHECK (total_fee_reserve_raw IS NULL OR total_fee_reserve_raw > 0::numeric)"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_actual_fee_components_check", "c", "CHECK (actual_l2_fee_raw IS NULL AND actual_l1_fee_raw IS NULL AND actual_operator_fee_raw IS NULL AND actual_total_fee_raw IS NULL OR actual_l2_fee_raw IS NOT NULL AND actual_l1_fee_raw IS NOT NULL AND actual_operator_fee_raw IS NOT NULL AND actual_total_fee_raw IS NOT NULL AND actual_l2_fee_raw > 0::numeric AND actual_l1_fee_raw >= 0::numeric AND actual_operator_fee_raw >= 0::numeric AND actual_total_fee_raw > 0::numeric AND actual_total_fee_raw = (actual_l2_fee_raw + actual_l1_fee_raw + actual_operator_fee_raw))"],
+  ["x402_fee_split_reconciliation_leases", "x402_fee_split_reconciliation_leases_pkey", "p", "PRIMARY KEY (lease_key)"],
+  ["x402_fee_split_reconciliation_leases", "x402_fee_split_reconciliation_leases_singleton_key_check", "c", "CHECK (lease_key::text = 'global'::text)"],
 ] as const;
 
 const REQUIRED_PRODUCTION_X402_V2_SCHEMA_VALUES = Object.entries(REQUIRED_PRODUCTION_X402_V2_SCHEMA_COLUMNS)
   .flatMap(([tableName, columns]) => columns.map((columnName) => `('${tableName}', '${columnName}')`))
   .join(",\n    ");
 
+const sqlTextLiteral = (value: string): string => `'${value.replaceAll("'", "''")}'`;
+
 const REQUIRED_PRODUCTION_X402_V2_SCHEMA_INDEX_VALUES = REQUIRED_PRODUCTION_X402_V2_SCHEMA_UNIQUE_INDEXES
-  .map(([tableName, indexName]) => `('${tableName}', '${indexName}')`)
+  .map(([tableName, indexName, keyColumns, predicate]) =>
+    `(${sqlTextLiteral(tableName)}, ${sqlTextLiteral(indexName)}, ARRAY[${keyColumns.map(sqlTextLiteral).join(", ")}]::text[], ${predicate === null ? "NULL" : sqlTextLiteral(predicate)})`
+  )
   .join(",\n    ");
 
 const REQUIRED_PRODUCTION_X402_V2_SCHEMA_CONSTRAINT_VALUES = REQUIRED_PRODUCTION_X402_V2_SCHEMA_CONSTRAINTS
-  .map(([tableName, constraintName, constraintType]) => `('${tableName}', '${constraintName}', '${constraintType}')`)
+  .map(([tableName, constraintName, constraintType, definition]) =>
+    `(${sqlTextLiteral(tableName)}, ${sqlTextLiteral(constraintName)}, ${sqlTextLiteral(constraintType)}, ${sqlTextLiteral(definition)})`)
   .join(",\n    ");
 
 const PRODUCTION_X402_V2_SCHEMA_READINESS_QUERY = `
   WITH required_columns (table_name, column_name) AS (
     VALUES ${REQUIRED_PRODUCTION_X402_V2_SCHEMA_VALUES}
-  ), required_unique_indexes (table_name, index_name) AS (
+  ), required_unique_indexes (table_name, index_name, key_columns, predicate) AS (
     VALUES ${REQUIRED_PRODUCTION_X402_V2_SCHEMA_INDEX_VALUES}
-  ), required_constraints (table_name, constraint_name, constraint_type) AS (
+  ), required_constraints (table_name, constraint_name, constraint_type, constraint_definition) AS (
     VALUES ${REQUIRED_PRODUCTION_X402_V2_SCHEMA_CONSTRAINT_VALUES}
   )
   SELECT required.table_name, required.column_name
@@ -144,12 +149,28 @@ const PRODUCTION_X402_V2_SCHEMA_READINESS_QUERY = `
        JOIN pg_catalog.pg_namespace AS table_ns ON table_ns.oid = table_rel.relnamespace
        JOIN pg_catalog.pg_index AS installed ON installed.indrelid = table_rel.oid
        JOIN pg_catalog.pg_class AS index_rel ON index_rel.oid = installed.indexrelid
+       JOIN pg_catalog.pg_am AS index_am ON index_am.oid = index_rel.relam
       WHERE table_ns.nspname = current_schema()
         AND table_rel.relname = required.table_name
         AND index_rel.relname = required.index_name
+        AND index_am.amname = 'btree'
         AND installed.indisunique
         AND installed.indisvalid
         AND installed.indisready
+        AND installed.indimmediate
+        AND installed.indnkeyatts = cardinality(required.key_columns)
+        AND installed.indnatts = cardinality(required.key_columns)
+        AND ARRAY(
+          SELECT attribute.attname::text
+            FROM unnest(installed.indkey) WITH ORDINALITY AS key_column(attnum, ordinal)
+            JOIN pg_catalog.pg_attribute AS attribute
+              ON attribute.attrelid = installed.indrelid
+             AND attribute.attnum = key_column.attnum
+           WHERE key_column.ordinal <= installed.indnkeyatts
+           ORDER BY key_column.ordinal
+        ) = required.key_columns
+        AND pg_catalog.pg_get_expr(installed.indpred, installed.indrelid, true)
+          IS NOT DISTINCT FROM required.predicate
    )
   UNION ALL
   SELECT required.table_name, required.constraint_name
@@ -164,6 +185,7 @@ const PRODUCTION_X402_V2_SCHEMA_READINESS_QUERY = `
         AND installed.conname = required.constraint_name
         AND installed.contype = required.constraint_type
         AND installed.convalidated
+        AND pg_catalog.pg_get_constraintdef(installed.oid, true) = required.constraint_definition
    )
 `;
 
@@ -241,13 +263,13 @@ function tlsDatabaseUrl(value: string): string {
   } catch {
     throw new Error("DATABASE_URL must be a TLS PostgreSQL URL for Production x402 v2");
   }
-  const sslMode = url.searchParams.get("sslmode")?.toLowerCase();
+  const sslModes = url.searchParams.getAll("sslmode").map((mode) => mode.toLowerCase());
   if (
     (url.protocol !== "postgres:" && url.protocol !== "postgresql:") ||
     !url.hostname || LOOPBACK_HOSTS.has(url.hostname) ||
-    !["require", "verify-ca", "verify-full"].includes(sslMode ?? "")
+    sslModes.length !== 1 || sslModes[0] !== "verify-full"
   ) {
-    throw new Error("DATABASE_URL must use remote PostgreSQL with sslmode=require, verify-ca, or verify-full");
+    throw new Error("DATABASE_URL must use remote PostgreSQL with exactly one sslmode=verify-full parameter");
   }
   return value;
 }
