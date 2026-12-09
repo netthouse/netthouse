@@ -29,6 +29,7 @@ import {
 const SERIALIZED_TRANSACTION = "0x1234567890abcdef" as Hex;
 const TX_HASH = keccak256(SERIALIZED_TRANSACTION);
 const BLOCK_HASH = `0x${"e".repeat(64)}` as Hex;
+const REORGED_BLOCK_HASH = `0x${"d".repeat(64)}` as Hex;
 const CIPHER = createSignedTransactionCipher(`0x${"1".repeat(64)}` as Hex);
 
 async function makeCall(): Promise<FeeSplitCall> {
@@ -442,6 +443,52 @@ describe("ViemFeeSplitSettlementAdapter", () => {
     });
     expect(retryChain.broadcast).not.toHaveBeenCalled();
     expect(store.snapshot()).toEqual(terminalSnapshot);
+  });
+
+  it("revalidates cached confirmed and failed results against canonical blocks on non-Base networks", async () => {
+    const original = await makeCall();
+    const call: FeeSplitCall = {
+      ...original,
+      network: "eip155:31337",
+      quote: { ...original.quote, chainId: "31337" },
+    };
+
+    const confirmedStore = new InMemoryFeeSplitSettlementStore();
+    const confirmedChain = makeChain({
+      prepare: vi.fn().mockResolvedValue({ serializedTransaction: SERIALIZED_TRANSACTION, plan: makePlan(call) }),
+      waitForReceipt: vi.fn().mockResolvedValue(successReceipt(call)),
+    });
+    expect(await new ViemFeeSplitSettlementAdapter(confirmedChain, SPLITTER, CIPHER, confirmedStore, 10).settle(call))
+      .toMatchObject({ success: true, transaction: TX_HASH });
+    const confirmedSnapshot = confirmedStore.snapshot();
+    const confirmedRetryChain = makeChain({
+      waitForReceipt: vi.fn().mockResolvedValue(successReceipt(call)),
+      getBlockHash: vi.fn().mockResolvedValue(REORGED_BLOCK_HASH),
+    });
+    expect(await new ViemFeeSplitSettlementAdapter(confirmedRetryChain, SPLITTER, CIPHER, confirmedStore, 10).settle(call))
+      .toMatchObject({ success: false, errorReason: "settlement_pending", transaction: TX_HASH });
+    expect(confirmedRetryChain.waitForReceipt).toHaveBeenCalledOnce();
+    expect(confirmedRetryChain.broadcast).not.toHaveBeenCalled();
+    expect(confirmedStore.snapshot()).toEqual(confirmedSnapshot);
+
+    const failedReceipt = { ...successReceipt(call), logs: [] };
+    const failedStore = new InMemoryFeeSplitSettlementStore();
+    const failedChain = makeChain({
+      prepare: vi.fn().mockResolvedValue({ serializedTransaction: SERIALIZED_TRANSACTION, plan: makePlan(call) }),
+      waitForReceipt: vi.fn().mockResolvedValue(failedReceipt),
+    });
+    expect(await new ViemFeeSplitSettlementAdapter(failedChain, SPLITTER, CIPHER, failedStore, 10).settle(call))
+      .toMatchObject({ success: false, errorReason: "splitter_event_mismatch", transaction: TX_HASH });
+    const failedSnapshot = failedStore.snapshot();
+    const failedRetryChain = makeChain({
+      waitForReceipt: vi.fn().mockResolvedValue(failedReceipt),
+      getBlockHash: vi.fn().mockResolvedValue(REORGED_BLOCK_HASH),
+    });
+    expect(await new ViemFeeSplitSettlementAdapter(failedRetryChain, SPLITTER, CIPHER, failedStore, 10).settle(call))
+      .toMatchObject({ success: false, errorReason: "settlement_pending", transaction: TX_HASH });
+    expect(failedRetryChain.waitForReceipt).toHaveBeenCalledOnce();
+    expect(failedRetryChain.broadcast).not.toHaveBeenCalled();
+    expect(failedStore.snapshot()).toEqual(failedSnapshot);
   });
 
   it("fails closed when the finalized block has a malformed hash", async () => {

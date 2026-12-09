@@ -51,6 +51,7 @@ import {
   createFeeSplitSettlementDbStore,
   type FeeSplitSettlementSqlClient,
 } from "../src/x402/v2/settlement-db-store.js";
+import { assertProductionX402V2SchemaReady } from "../src/x402/v2/production-config.js";
 import type { FeeSplitCall } from "../src/x402/v2/fee-split-facilitator.js";
 import type { FeeSplitSettlementRecord, FeeSplitSettlementStore } from "../src/x402/v2/settlement-store.js";
 import {
@@ -456,6 +457,10 @@ describe("x402 fee-split outbox against isolated PostgreSQL 16", () => {
         );
       }
     }
+    await assertProductionX402V2SchemaReady(async (statement) => {
+      if (!sql) throw new Error("PostgreSQL client is not open");
+      return sql.unsafe(statement);
+    });
     const legacy = await sql.unsafe(
       "SELECT status, transaction_hash, outbox_version FROM x402_fee_split_settlements WHERE fingerprint = $1",
       [LEGACY_FINGERPRINT],
@@ -469,6 +474,34 @@ describe("x402 fee-split outbox against isolated PostgreSQL 16", () => {
     if (!sql) throw new Error("PostgreSQL client is not open");
     // This database is accepted only by requireLocalPostgresTestUrl and is created fresh by the runner.
     await sql.unsafe("TRUNCATE TABLE x402_fee_split_settlements, x402_fee_split_reconciliation_leases");
+  });
+
+  it("fails the startup schema gate when a required unique index or lease constraint is missing", async () => {
+    if (!sql) throw new Error("PostgreSQL client is not open");
+    const query = async (statement: string) => sql!.unsafe(statement);
+
+    await expect(assertProductionX402V2SchemaReady(query)).resolves.toBeUndefined();
+    await sql.unsafe("DROP INDEX x402_fee_split_settlements_relayer_nonce_unique");
+    try {
+      await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
+        "Production x402 v2 database schema is not ready",
+      );
+    } finally {
+      await sql.unsafe(`CREATE UNIQUE INDEX x402_fee_split_settlements_relayer_nonce_unique
+        ON x402_fee_split_settlements USING btree (transaction_chain_id, relayer_address, relayer_nonce)
+        WHERE relayer_nonce IS NOT NULL`);
+    }
+
+    await sql.unsafe("ALTER TABLE x402_fee_split_reconciliation_leases DROP CONSTRAINT x402_fee_split_reconciliation_leases_singleton_key_check");
+    try {
+      await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
+        "Production x402 v2 database schema is not ready",
+      );
+    } finally {
+      await sql.unsafe(`ALTER TABLE x402_fee_split_reconciliation_leases
+        ADD CONSTRAINT x402_fee_split_reconciliation_leases_singleton_key_check CHECK (lease_key = 'global')`);
+    }
+    await expect(assertProductionX402V2SchemaReady(query)).resolves.toBeUndefined();
   });
 
   afterAll(async () => {

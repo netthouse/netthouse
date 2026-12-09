@@ -1,14 +1,14 @@
 # Локальный аудит x402 Base Mainnet и fee splitter — 9 декабря 2026
 
-**Вывод:** PR #19 открыт и не слит; Production остаётся выключенным. После последнего push зелёные GitHub checks относятся к head `df2a687`. В отдельной локальной копии реализованы Base `finalized` gating и повторные проверки terminal settlement. Изменения прошли локальные проверки, но ещё не запушены.
+**Вывод:** PR #19 открыт и не слит; Production остаётся выключенным. Последний опубликованный head `6339182` имеет зелёные GitHub checks. Следующий локальный follow-up закрывает две дополнительные review-находки и ещё не запушен.
 
 ## Состояние PR и Production
 
-PR #19 открыт от `work/x402-fee-split-main-ready-569568c` в `main`. Head — `df2a68741ad5e68f2fa77fcf1b7e97586afdf690`, base — `ade65d69a27da1f7ca5580e900638612230cb758`. На этом head успешны GitHub Actions `lint-and-build` и Vercel Preview checks. Formal review отсутствует. PR открыт и mergeable. [1]
+PR #19 открыт от `work/x402-fee-split-main-ready-569568c` в `main`. Опубликованный head — `6339182c6b1b3fa5d5c3a138bda9b34b29011dae`, base — `ade65d69a27da1f7ca5580e900638612230cb758`. На опубликованном head успешны GitHub Actions `lint-and-build` и Vercel Preview check. PR mergeable; formal review отсутствует. [1]
 
 На ранее предоставленном экране Render API `netthouse-api` был на ветке `main`, commit `ade65d6`. В списке были старые переменные `X402_NETWORK`, `X402_PRIVATE_KEY` и `X402_SELLER_ADDRESS`; `X402_V2_PRODUCTION_ENABLED` не отображался. Render не менялся. Production flag не включался.
 
-Текущие незапушенные изменения затрагивают только x402 v2 code/tests и audit-файлы. Никаких коммитов или push после head `df2a687`, merge, Render/Neon изменений, Production миграций, платежей или Mainnet-транзакций не было.
+Незапушенный follow-up затрагивает x402 v2 code/tests и audit-файлы. После `6339182` не создавались новые commit/push. Merge, Render/Neon изменения, Production миграции, платежи и Mainnet-транзакции не выполнялись.
 
 ## Локально закрытые дефекты
 
@@ -18,31 +18,31 @@ PR #19 открыт от `work/x402-fee-split-main-ready-569568c` в `main`. Hea
 
 Reconciliation worker передаёт UUID lease-owner каждой записи. Store блокирует строку глобального lease и проверяет владельца и expiry в одной транзакции с мутацией settlement. Stale worker не может финализировать строку после передачи lease новому владельцу.
 
-Production startup проверяет через read-only `information_schema`, что присутствуют обязательные таблицы и колонки миграций 0015–0019. При неполной схеме процесс завершается до настройки Production store и регистрации платного маршрута.
+Production startup проверяет read-only catalog-данные по обязательным таблицам, колонкам, пригодным unique indexes, primary keys и named checks из миграций 0015–0019. Если чего-либо не хватает, процесс завершается до настройки Production store и регистрации платного маршрута.
 
 Production settlement ждёт Base `finalized` block tag и настроенное число L2 confirmations. Startup завершается ошибкой, если RPC не возвращает валидный finalized block. Runtime также проверяет номер и hash этого блока при каждом чтении. Локальный Anvil остаётся на обычной confirmation-проверке. Base описывает три стадии L2 finality: включение в L2, публикация batch в Ethereum и финальность batch на L1. Последняя занимает примерно 20 минут или 64 L1 blocks. Окно 5 дней относится к withdrawal с Base на Ethereum, не к обычному Base-платежу. [2] [5]
 
 Reconciliation периодически перепроверяет terminal `confirmed`/`failed` записи с сохранёнными receipt hashes. Она сверяет текущий canonical block hash, receipt location и finality. При несовпадении переводит запись в `unknown` для ручного разбора и не пересылает транзакцию. Мутации fenced текущим lease-owner. Каждый batch гарантирует место хотя бы для одного просроченного terminal audit; обычно резервируется до 10% batch. Остальные места занимают unresolved записи.
 
-Production retry больше не возвращает сохранённый `success` для Base settlement без проверки текущего receipt, совпадения сохранённого block number/hash и finalized head. При отсутствии доказательства возвращается pending без broadcast. Это также защищает строки, финализированные предыдущей версией кода.
+Retry больше не возвращает cached `confirmed` или `failed` без повторного чтения receipt и canonical block. Production Base дополнительно сверяет receipt с `finalized` head. При отсутствии доказательства возвращается pending без broadcast. Это также защищает записи, финализированные предыдущей версией кода.
 
-Два независимых внутренних read-only review нашли три medium issues: starvation terminal audits, cached success до Base finality и неполную проверку hash у finalized RPC ответа. Все три исправлены и покрыты regression tests. Внешний аудит смарт-контракта остаётся отдельной задачей.
+Дополнительный read-only review нашёл три риска: cached terminal status мог обходить canonical receipt-проверку вне Base, startup gate не проверял уникальные индексы и constraints, а in-memory store не проверял актуальность lease token. Все три исправлены в локальном follow-up и покрыты regression tests. In-memory store теперь требует синхронный owner validator для fenced writes и отклоняет такие writes без него. Внешний аудит смарт-контракта остаётся отдельной задачей.
 
 ## Проверки объединённого локального дерева
 
-- API typecheck прошёл; полный unit suite — **332 passed, 1 skipped**.
-- Временная loopback PostgreSQL integration — **14/14 passed**, включая честное распределение terminal audit batch, stale lease, partial actual-fee rejection, concurrency и восстановление outbox.
+- API typecheck прошёл; полный unit suite — **335 passed, 1 skipped**.
+- Временная loopback PostgreSQL integration — **15/15 passed**, включая schema readiness, stale lease, partial actual-fee rejection, concurrency и восстановление outbox.
 - Anvil HTTP-to-contract E2E на loopback chain `31337` — **1/1 passed**. Тест проверил x402 payment, on-chain split, восстановление после перезапуска и replay без второй транзакции.
 - `drizzle-kit check` и `git diff --check` прошли.
 - API lint завершился без ошибок; всего выдал **75 warnings**.
 - `forge fmt --check` прошёл; Foundry tests — **30/30 passed**; `forge build --offline` прошёл.
 - Foundry build продолжает выдавать статические предупреждения по внешним вызовам/reentrancy, `ecrecover`, timestamp, порядку событий и округлению. Независимый аудит Solidity не выполнен.
 
-Эти результаты относятся к незапушенным локальным изменениям после `df2a687`; GitHub CI пока их не проверял.
+Локальные результаты относятся к follow-up поверх `6339182`; GitHub CI пока их не проверял.
 
 ## Что ещё блокирует Production
 
-1. Попросить независимый review новых локальных finality/reorg изменений, затем отправить follow-up в PR #19 и дождаться checks на новом head.
+1. Отправить проверенный follow-up в PR #19 и дождаться GitHub checks на новом head; формального review ещё нет.
 2. Подтвердить конкретного Base RPC provider: код доверяет одному endpoint и его трактовке `finalized` block tag.
 3. All-in caps ограничивают оценку L2/L1/operator fee до broadcast, а не абсолютную фактическую комиссию.
 4. Mainnet splitter не развёрнут. Адрес, constructor roles и runtime code hash должны быть установлены и проверены; Foundry warnings требуют отдельного review.

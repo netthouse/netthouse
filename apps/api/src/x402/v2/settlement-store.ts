@@ -244,9 +244,23 @@ interface MemoryEntry {
   reservationToken: string;
 }
 
+export type InMemoryReconciliationLeaseOwnerValidator = (ownerToken: string) => boolean;
+
 /** Shared-object test/local store; a new adapter can reuse it to simulate a process restart. */
 export class InMemoryFeeSplitSettlementStore implements FeeSplitSettlementStore {
   private readonly entries = new Map<string, MemoryEntry>();
+
+  constructor(private readonly isCurrentReconciliationLeaseOwner?: InMemoryReconciliationLeaseOwnerValidator) {}
+
+  private acceptsLeaseOwnerToken(ownerToken?: string): boolean {
+    if (ownerToken === undefined) return true;
+    if (!RECONCILIATION_OWNER_TOKEN.test(ownerToken) || !this.isCurrentReconciliationLeaseOwner) return false;
+    try {
+      return this.isCurrentReconciliationLeaseOwner(ownerToken);
+    } catch {
+      return false;
+    }
+  }
 
   async reserve(call: FeeSplitCall): Promise<FeeSplitReservationResult> {
     const fingerprint = feeSplitFingerprint(call);
@@ -297,7 +311,13 @@ export class InMemoryFeeSplitSettlementStore implements FeeSplitSettlementStore 
       .map((record) => clone(record));
   }
 
-  async touchPending(input: { fingerprint: string; requestHash: string; transaction: Hex }): Promise<boolean> {
+  async touchPending(input: {
+    fingerprint: string;
+    requestHash: string;
+    transaction: Hex;
+    reconciliationLeaseOwnerToken?: string;
+  }): Promise<boolean> {
+    if (!this.acceptsLeaseOwnerToken(input.reconciliationLeaseOwnerToken)) return false;
     const entry = this.entries.get(input.fingerprint);
     if (!entry || entry.record.requestHash !== input.requestHash ||
       entry.record.transaction?.toLowerCase() !== input.transaction.toLowerCase() ||
@@ -314,7 +334,8 @@ export class InMemoryFeeSplitSettlementStore implements FeeSplitSettlementStore 
     receiptBlockHash: Hex;
     reconciliationLeaseOwnerToken?: string;
   }): Promise<boolean> {
-    if (input.reconciliationLeaseOwnerToken === undefined || !validTerminalAuditInput(input)) return false;
+    if (input.reconciliationLeaseOwnerToken === undefined || !validTerminalAuditInput(input) ||
+      !this.acceptsLeaseOwnerToken(input.reconciliationLeaseOwnerToken)) return false;
     const entry = this.entries.get(input.fingerprint.toLowerCase());
     const record = entry?.record;
     if (!record || record.requestHash.toLowerCase() !== input.requestHash.toLowerCase() ||
@@ -334,7 +355,8 @@ export class InMemoryFeeSplitSettlementStore implements FeeSplitSettlementStore 
     receiptBlockHash: Hex;
     reconciliationLeaseOwnerToken?: string;
   }): Promise<boolean> {
-    if (input.reconciliationLeaseOwnerToken === undefined || !validTerminalAuditInput(input)) return false;
+    if (input.reconciliationLeaseOwnerToken === undefined || !validTerminalAuditInput(input) ||
+      !this.acceptsLeaseOwnerToken(input.reconciliationLeaseOwnerToken)) return false;
     const entry = this.entries.get(input.fingerprint.toLowerCase());
     const record = entry?.record;
     if (!record || record.requestHash.toLowerCase() !== input.requestHash.toLowerCase() ||
@@ -404,7 +426,9 @@ export class InMemoryFeeSplitSettlementStore implements FeeSplitSettlementStore 
     fingerprint: string;
     requestHash: string;
     transaction: Hex;
+    reconciliationLeaseOwnerToken?: string;
   }): Promise<boolean> {
+    if (!this.acceptsLeaseOwnerToken(input.reconciliationLeaseOwnerToken)) return false;
     const entry = this.entries.get(input.fingerprint);
     if (!entry || entry.record.requestHash !== input.requestHash) return false;
     if (entry.record.status === "submitted" || entry.record.status === "unknown") {
@@ -421,7 +445,9 @@ export class InMemoryFeeSplitSettlementStore implements FeeSplitSettlementStore 
     requestHash: string;
     transaction: Hex;
     result: SettleResponse;
+    reconciliationLeaseOwnerToken?: string;
   }): Promise<boolean> {
+    if (!this.acceptsLeaseOwnerToken(input.reconciliationLeaseOwnerToken)) return false;
     const entry = this.entries.get(input.fingerprint);
     if (!entry || entry.record.requestHash !== input.requestHash ||
       entry.record.transaction?.toLowerCase() !== input.transaction.toLowerCase() ||
@@ -490,7 +516,9 @@ export class InMemoryFeeSplitSettlementStore implements FeeSplitSettlementStore 
     actualFeeBreakdown?: FeeSplitActualFeeBreakdown;
     status: "confirmed" | "failed";
     result: SettleResponse;
+    reconciliationLeaseOwnerToken?: string;
   }): Promise<boolean> {
+    if (!this.acceptsLeaseOwnerToken(input.reconciliationLeaseOwnerToken)) return false;
     const entry = this.entries.get(input.fingerprint);
     if (!entry || entry.record.requestHash !== input.requestHash) return false;
     const storedHash = entry.record.transaction?.toLowerCase();

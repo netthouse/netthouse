@@ -541,26 +541,16 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
       return terminalFailure(call, record.transaction, "settlement_state_inconsistent");
     }
     if (record.status === "confirmed") {
-      if (this.requiresBaseTerminalRevalidation(call)) {
-        return this.revalidateCachedTerminal(call, record, "confirmed");
-      }
-      return record.transaction ? this.successResponse(call, record.transaction) : unknownSubmissionResponse(call);
+      return this.revalidateCachedTerminal(call, record, "confirmed");
     }
     if (record.status === "failed") {
-      if (this.requiresBaseTerminalRevalidation(call)) {
-        return this.revalidateCachedTerminal(call, record, "failed");
-      }
-      return record.result ?? terminalFailure(call, record.transaction ?? "", "settlement_failed");
+      return this.revalidateCachedTerminal(call, record, "failed");
     }
     if (!record.transaction && record.outboxVersion === 1 && record.status === "reserved") {
       return this.prepareAndBroadcast(call, fingerprint, requestHash);
     }
     if (!record.transaction) return record.result ?? unknownSubmissionResponse(call);
     return this.reconcile(call, fingerprint, requestHash, record.transaction, record, record.status === "prepared");
-  }
-
-  private requiresBaseTerminalRevalidation(call: FeeSplitCall): boolean {
-    return this.requireBaseFinalizedBlock && call.network === "eip155:8453";
   }
 
   private async revalidateCachedTerminal(
@@ -594,7 +584,7 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
       receipt,
       confirmationsRequired: this.confirmationsRequired,
       timeoutMs: this.finalityTimeoutMs,
-      requireFinalizedBlock: true,
+      requireFinalizedBlock: this.requireBaseFinalizedBlock && call.network === "eip155:8453",
     });
     if (finality.status !== "finalized") return pendingResponse(call, transaction);
 

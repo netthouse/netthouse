@@ -90,14 +90,38 @@ describe("Base Mainnet x402 v2 production gate", () => {
     const query = vi.fn(async (statement: string) => {
       expect(statement).toContain("information_schema.columns");
       expect(statement).toContain("current_schema()");
+      expect(statement).toContain("pg_catalog.pg_index");
+      expect(statement).toContain("pg_catalog.pg_constraint");
+      expect(statement).toContain("installed.indisunique");
+      expect(statement).toContain("installed.convalidated");
       for (const [tableName, columnName] of requiredColumns) {
         expect(statement).toContain(`('${tableName}', '${columnName}')`);
       }
+      expect(statement).toContain("x402_fee_split_settlements_fingerprint_unique");
+      expect(statement).toContain("x402_fee_split_settlements_relayer_nonce_unique");
+      expect(statement).toContain("x402_fee_split_settlements_actual_fee_components_check");
+      expect(statement).toContain("x402_fee_split_reconciliation_leases_singleton_key_check");
       return [];
     });
 
     await expect(assertProductionX402V2SchemaReady(query)).resolves.toBeUndefined();
     expect(query).toHaveBeenCalledOnce();
+  });
+
+  it("fails closed when a required concurrency index or database invariant is missing", async () => {
+    const query = vi.fn(async (statement: string) => {
+      expect(statement).toContain("x402_fee_split_settlements_relayer_nonce_unique");
+      expect(statement).toContain("x402_fee_split_reconciliation_leases_pkey");
+      expect(statement).toContain("x402_fee_split_reconciliation_leases_singleton_key_check");
+      return [{
+        table_name: "x402_fee_split_settlements",
+        column_name: "x402_fee_split_settlements_relayer_nonce_unique",
+      }];
+    });
+
+    await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
+      "Production x402 v2 database schema is not ready",
+    );
   });
 
   it("fails closed with a generic error when required schema is missing", async () => {

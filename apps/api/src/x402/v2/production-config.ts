@@ -82,13 +82,49 @@ const REQUIRED_PRODUCTION_X402_V2_SCHEMA_COLUMNS: Readonly<Record<string, readon
   ],
 };
 
+const REQUIRED_PRODUCTION_X402_V2_SCHEMA_UNIQUE_INDEXES = [
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_fingerprint_unique"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_tx_hash_unique"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_relayer_nonce_unique"],
+] as const;
+
+const REQUIRED_PRODUCTION_X402_V2_SCHEMA_CONSTRAINTS = [
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_pkey", "p"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_status_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_fingerprint_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_address_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_hash_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_amount_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_receipt_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_outbox_version_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_relayer_plan_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_prepared_outbox_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_gas_cost_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_total_fee_reserve_check", "c"],
+  ["x402_fee_split_settlements", "x402_fee_split_settlements_actual_fee_components_check", "c"],
+  ["x402_fee_split_reconciliation_leases", "x402_fee_split_reconciliation_leases_pkey", "p"],
+  ["x402_fee_split_reconciliation_leases", "x402_fee_split_reconciliation_leases_singleton_key_check", "c"],
+] as const;
+
 const REQUIRED_PRODUCTION_X402_V2_SCHEMA_VALUES = Object.entries(REQUIRED_PRODUCTION_X402_V2_SCHEMA_COLUMNS)
   .flatMap(([tableName, columns]) => columns.map((columnName) => `('${tableName}', '${columnName}')`))
+  .join(",\n    ");
+
+const REQUIRED_PRODUCTION_X402_V2_SCHEMA_INDEX_VALUES = REQUIRED_PRODUCTION_X402_V2_SCHEMA_UNIQUE_INDEXES
+  .map(([tableName, indexName]) => `('${tableName}', '${indexName}')`)
+  .join(",\n    ");
+
+const REQUIRED_PRODUCTION_X402_V2_SCHEMA_CONSTRAINT_VALUES = REQUIRED_PRODUCTION_X402_V2_SCHEMA_CONSTRAINTS
+  .map(([tableName, constraintName, constraintType]) => `('${tableName}', '${constraintName}', '${constraintType}')`)
   .join(",\n    ");
 
 const PRODUCTION_X402_V2_SCHEMA_READINESS_QUERY = `
   WITH required_columns (table_name, column_name) AS (
     VALUES ${REQUIRED_PRODUCTION_X402_V2_SCHEMA_VALUES}
+  ), required_unique_indexes (table_name, index_name) AS (
+    VALUES ${REQUIRED_PRODUCTION_X402_V2_SCHEMA_INDEX_VALUES}
+  ), required_constraints (table_name, constraint_name, constraint_type) AS (
+    VALUES ${REQUIRED_PRODUCTION_X402_V2_SCHEMA_CONSTRAINT_VALUES}
   )
   SELECT required.table_name, required.column_name
     FROM required_columns AS required
@@ -98,6 +134,36 @@ const PRODUCTION_X402_V2_SCHEMA_READINESS_QUERY = `
       WHERE installed.table_schema = current_schema()
         AND installed.table_name = required.table_name
         AND installed.column_name = required.column_name
+   )
+  UNION ALL
+  SELECT required.table_name, required.index_name
+    FROM required_unique_indexes AS required
+   WHERE NOT EXISTS (
+     SELECT 1
+       FROM pg_catalog.pg_class AS table_rel
+       JOIN pg_catalog.pg_namespace AS table_ns ON table_ns.oid = table_rel.relnamespace
+       JOIN pg_catalog.pg_index AS installed ON installed.indrelid = table_rel.oid
+       JOIN pg_catalog.pg_class AS index_rel ON index_rel.oid = installed.indexrelid
+      WHERE table_ns.nspname = current_schema()
+        AND table_rel.relname = required.table_name
+        AND index_rel.relname = required.index_name
+        AND installed.indisunique
+        AND installed.indisvalid
+        AND installed.indisready
+   )
+  UNION ALL
+  SELECT required.table_name, required.constraint_name
+    FROM required_constraints AS required
+   WHERE NOT EXISTS (
+     SELECT 1
+       FROM pg_catalog.pg_constraint AS installed
+       JOIN pg_catalog.pg_class AS table_rel ON table_rel.oid = installed.conrelid
+       JOIN pg_catalog.pg_namespace AS table_ns ON table_ns.oid = table_rel.relnamespace
+      WHERE table_ns.nspname = current_schema()
+        AND table_rel.relname = required.table_name
+        AND installed.conname = required.constraint_name
+        AND installed.contype = required.constraint_type
+        AND installed.convalidated
    )
 `;
 

@@ -29,6 +29,8 @@ import type { FeeSplitCall } from "../src/x402/v2/fee-split-facilitator.js";
 const SERIALIZED_TRANSACTION = "0xabcdef0123456789" as Hex;
 const TX_HASH = keccak256(SERIALIZED_TRANSACTION);
 const BLOCK_HASH = `0x${"e".repeat(64)}` as Hex;
+const LEASE_OWNER_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const LEASE_OWNER_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const CIPHER = createSignedTransactionCipher(`0x${"2".repeat(64)}` as Hex);
 const FINALITY_READER = {
   getCurrentBlockNumber: async () => 1_000n,
@@ -173,6 +175,71 @@ function terminalStore(record: FeeSplitSettlementRecord) {
 }
 
 describe("fee-split durable reconciliation", () => {
+  it("rejects stale lease-owner mutations in the in-memory store", async () => {
+    const call = await makeCall();
+    let activeLeaseOwner = LEASE_OWNER_A;
+    const store = new InMemoryFeeSplitSettlementStore((ownerToken) => ownerToken === activeLeaseOwner);
+    const prepared = await reservePrepared(store, call);
+    activeLeaseOwner = LEASE_OWNER_B;
+
+    expect(await store.markSubmitted({
+      fingerprint: prepared.fingerprint,
+      requestHash: prepared.requestHash,
+      transaction: TX_HASH,
+      reconciliationLeaseOwnerToken: LEASE_OWNER_A,
+    })).toBe(false);
+    expect(await store.markSubmitted({
+      fingerprint: prepared.fingerprint,
+      requestHash: prepared.requestHash,
+      transaction: TX_HASH,
+      reconciliationLeaseOwnerToken: LEASE_OWNER_B,
+    })).toBe(true);
+    expect(await store.touchPending({
+      fingerprint: prepared.fingerprint,
+      requestHash: prepared.requestHash,
+      transaction: TX_HASH,
+      reconciliationLeaseOwnerToken: LEASE_OWNER_A,
+    })).toBe(false);
+    expect(await store.touchPending({
+      fingerprint: prepared.fingerprint,
+      requestHash: prepared.requestHash,
+      transaction: TX_HASH,
+      reconciliationLeaseOwnerToken: LEASE_OWNER_B,
+    })).toBe(true);
+
+    const result = {
+      success: true as const,
+      transaction: TX_HASH,
+      network: call.network,
+      payer: call.authorization.from,
+      amount: call.quote.gross,
+    };
+    const finalization = {
+      fingerprint: prepared.fingerprint,
+      requestHash: prepared.requestHash,
+      transaction: TX_HASH,
+      receiptBlockNumber: "123",
+      receiptBlockHash: BLOCK_HASH,
+      status: "confirmed" as const,
+      result,
+    };
+    expect(await store.finalize({ ...finalization, reconciliationLeaseOwnerToken: LEASE_OWNER_A })).toBe(false);
+    expect(await store.finalize({ ...finalization, reconciliationLeaseOwnerToken: LEASE_OWNER_B })).toBe(true);
+
+    const auditInput = {
+      fingerprint: prepared.fingerprint,
+      requestHash: prepared.requestHash,
+      transaction: TX_HASH,
+      receiptBlockNumber: "123",
+      receiptBlockHash: BLOCK_HASH,
+    };
+    expect(await store.touchTerminalAudit({ ...auditInput, reconciliationLeaseOwnerToken: LEASE_OWNER_A })).toBe(false);
+    expect(await store.touchTerminalAudit({ ...auditInput, reconciliationLeaseOwnerToken: LEASE_OWNER_B })).toBe(true);
+    expect(await store.markTerminalReviewRequired({ ...auditInput, reconciliationLeaseOwnerToken: LEASE_OWNER_A })).toBe(false);
+    expect(await store.markTerminalReviewRequired({ ...auditInput, reconciliationLeaseOwnerToken: LEASE_OWNER_B })).toBe(true);
+    expect((await store.get(prepared.fingerprint))?.status).toBe("unknown");
+  });
+
   it("audits an unchanged terminal receipt without changing its terminal result", async () => {
     const call = await makeCall();
     const record = await terminalRecord(call);
