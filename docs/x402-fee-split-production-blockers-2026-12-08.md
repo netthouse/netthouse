@@ -2,11 +2,11 @@
 
 ## Release state
 
-PR #19 remains open from `work/x402-fee-split-main-ready-569568c` into `main`. Its published head is `6339182c6b1b3fa5d5c3a138bda9b34b29011dae`; base is `ade65d69a27da1f7ca5580e900638612230cb758`. GitHub Actions `lint-and-build` and the Vercel Preview check pass on that head. The PR is mergeable, but no formal review has been submitted. [1]
+PR #19 remains open from `work/x402-fee-split-main-ready-569568c` into `main`. Its published head is `14f66d6de158a54e1f13ddd94bf87cea2ca6ba71`; base is `ade65d69a27da1f7ca5580e900638612230cb758`. GitHub Actions `lint-and-build` and the Vercel Preview check pass on that head. The PR is mergeable, but no formal review has been submitted. [1]
 
 The Render screen supplied earlier showed `netthouse-api` on `main` at `ade65d6`; its listed variables included legacy `X402_NETWORK`, `X402_PRIVATE_KEY` and `X402_SELLER_ADDRESS`, but not `X402_V2_PRODUCTION_ENABLED`. Render has not been changed and Production remains off.
 
-The local worktree contains a further follow-up over the pushed PR head. It checks required unique indexes and constraints at startup, revalidates cached terminal receipts on every network, and makes in-memory lease-fenced mutations fail closed without a current-owner validator. This follow-up has not been pushed. No merge, Render change, remote database query/migration, Mainnet RPC call, contract deployment, payment or invoice was performed.
+The follow-up over `6339182` was published as commit `14f66d6`. It checks required unique indexes and constraints at startup, revalidates cached terminal receipts on every network, and makes in-memory lease-fenced mutations fail closed without a current-owner validator. The latest GitHub checks pass. No merge, Render change, remote database query/migration, Mainnet RPC call, contract deployment, payment or invoice was performed.
 
 ## Local validation
 
@@ -18,7 +18,7 @@ Read-only review found three additional issues, all fixed locally with regressio
 
 ## Remaining blockers
 
-1. **Publish the latest local follow-up.** Push it to PR #19 and wait for checks on the resulting head. Formal review is also outstanding.
+1. **Obtain formal review.** PR #19 has no submitted review, and the Solidity security audit remains outstanding.
 2. **Qualify the Base RPC.** Production requires the configured provider to return a valid `finalized` block tag at startup and during settlement. The service trusts one RPC endpoint. Base documents L2 inclusion, L1 batch inclusion and L1 batch finality as increasing security stages. It describes L1 batch finality as roughly 20 minutes or 64 L1 blocks. The 5-day withdrawal window applies to L2-to-L1 withdrawals, not ordinary Base L2 payments. [2] [3]
 3. **Accept residual fee risk.** All-in caps limit estimated L2/L1/operator reserves before broadcast, not absolute final spend.
 4. **Deploy and verify the splitter.** No Base Mainnet splitter address is established. Confirm deployment roles and runtime code hash, and complete independent Solidity security review.

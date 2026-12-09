@@ -1,14 +1,14 @@
 # Локальный аудит x402 Base Mainnet и fee splitter — 9 декабря 2026
 
-**Вывод:** PR #19 открыт и не слит; Production остаётся выключенным. Последний опубликованный head `6339182` имеет зелёные GitHub checks. Следующий локальный follow-up закрывает две дополнительные review-находки и ещё не запушен.
+**Вывод:** PR #19 открыт и не слит; Production остаётся выключенным. Опубликованный head `14f66d6` имеет зелёные GitHub checks. Follow-up с исправлениями трёх дополнительных review-находок уже запушен; formal review и Production gates остаются.
 
 ## Состояние PR и Production
 
-PR #19 открыт от `work/x402-fee-split-main-ready-569568c` в `main`. Опубликованный head — `6339182c6b1b3fa5d5c3a138bda9b34b29011dae`, base — `ade65d69a27da1f7ca5580e900638612230cb758`. На опубликованном head успешны GitHub Actions `lint-and-build` и Vercel Preview check. PR mergeable; formal review отсутствует. [1]
+PR #19 открыт от `work/x402-fee-split-main-ready-569568c` в `main`. Опубликованный head — `14f66d6de158a54e1f13ddd94bf87cea2ca6ba71`, base — `ade65d69a27da1f7ca5580e900638612230cb758`. На опубликованном head успешны GitHub Actions `lint-and-build` и Vercel Preview check. PR mergeable; formal review отсутствует. [1]
 
 На ранее предоставленном экране Render API `netthouse-api` был на ветке `main`, commit `ade65d6`. В списке были старые переменные `X402_NETWORK`, `X402_PRIVATE_KEY` и `X402_SELLER_ADDRESS`; `X402_V2_PRODUCTION_ENABLED` не отображался. Render не менялся. Production flag не включался.
 
-Незапушенный follow-up затрагивает x402 v2 code/tests и audit-файлы. После `6339182` не создавались новые commit/push. Merge, Render/Neon изменения, Production миграции, платежи и Mainnet-транзакции не выполнялись.
+Follow-up опубликован отдельным commit `14f66d6`. Он затрагивает x402 v2 code/tests и audit-файлы. Merge, Render/Neon изменения, Production миграции, платежи и Mainnet-транзакции не выполнялись.
 
 ## Локально закрытые дефекты
 
@@ -38,11 +38,11 @@ Retry больше не возвращает cached `confirmed` или `failed` 
 - `forge fmt --check` прошёл; Foundry tests — **30/30 passed**; `forge build --offline` прошёл.
 - Foundry build продолжает выдавать статические предупреждения по внешним вызовам/reentrancy, `ecrecover`, timestamp, порядку событий и округлению. Независимый аудит Solidity не выполнен.
 
-Локальные результаты относятся к follow-up поверх `6339182`; GitHub CI пока их не проверял.
+GitHub checks `lint-and-build` и Vercel Preview успешны на `14f66d6`. PostgreSQL и Anvil E2E запускались отдельно на том же локальном дереве и не являются отдельными GitHub checks.
 
 ## Что ещё блокирует Production
 
-1. Отправить проверенный follow-up в PR #19 и дождаться GitHub checks на новом head; формального review ещё нет.
+1. Получить formal review PR #19 и независимый Solidity security audit. Формальных reviews на PR пока нет.
 2. Подтвердить конкретного Base RPC provider: код доверяет одному endpoint и его трактовке `finalized` block tag.
 3. All-in caps ограничивают оценку L2/L1/operator fee до broadcast, а не абсолютную фактическую комиссию.
 4. Mainnet splitter не развёрнут. Адрес, constructor roles и runtime code hash должны быть установлены и проверены; Foundry warnings требуют отдельного review.
