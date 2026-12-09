@@ -84,6 +84,7 @@ export function startFeeSplitReconciliationWorker(input: {
         transactionCipher: input.transactionCipher,
         splitterAddress: input.splitterAddress,
         batchSize,
+        reconciliationLeaseOwnerToken: ownerToken,
         shouldContinue: async () => {
           if (stopped) return false;
           const renewed = await renewLease();

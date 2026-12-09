@@ -23,7 +23,11 @@ import { createFeeSplitServerHandler } from "./x402/v2/fee-split-server.js";
 import { createFeeSplitFacilitatorHandler } from "./x402/v2/fee-split-facilitator.js";
 import { createViemFeeSplitChainClient, ViemFeeSplitSettlementAdapter } from "./x402/v2/contract-adapter.js";
 import { createKeyringSignedTransactionCipher } from "./x402/v2/signed-transaction-keyring.js";
-import { loadProductionX402V2Config, assertProductionX402V2OnchainReady } from "./x402/v2/production-config.js";
+import {
+  assertProductionX402V2OnchainReady,
+  assertProductionX402V2SchemaReady,
+  loadProductionX402V2Config,
+} from "./x402/v2/production-config.js";
 import type { ProductionX402V2ChainReader } from "./x402/v2/production-config.js";
 import { createCoinbaseMarketDataProvider } from "./x402/v2/coinbase-market-data.js";
 import { createCoinbaseMarketDataResourceRoute } from "./x402/v2/coinbase-market-data-route.js";
@@ -99,6 +103,9 @@ await server.register(billingRoutes);
 
 const localX402V2 = loadLocalX402V2Config();
 const productionX402V2 = loadProductionX402V2Config();
+if (productionX402V2) {
+  await assertProductionX402V2SchemaReady((statement) => client.unsafe(statement));
+}
 if (localX402V2 && productionX402V2) {
   throw new Error("Local Anvil and Production Base Mainnet x402 runtimes cannot be enabled together");
 }

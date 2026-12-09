@@ -17,7 +17,9 @@ ALTER TABLE "x402_fee_split_settlements"
     ("actual_l2_fee_raw" IS NULL AND "actual_l1_fee_raw" IS NULL AND
      "actual_operator_fee_raw" IS NULL AND "actual_total_fee_raw" IS NULL)
     OR
-    ("actual_l2_fee_raw" > 0 AND "actual_l1_fee_raw" >= 0 AND
+    ("actual_l2_fee_raw" IS NOT NULL AND "actual_l1_fee_raw" IS NOT NULL AND
+     "actual_operator_fee_raw" IS NOT NULL AND "actual_total_fee_raw" IS NOT NULL AND
+     "actual_l2_fee_raw" > 0 AND "actual_l1_fee_raw" >= 0 AND
      "actual_operator_fee_raw" >= 0 AND "actual_total_fee_raw" > 0 AND
      "actual_total_fee_raw" = "actual_l2_fee_raw" + "actual_l1_fee_raw" + "actual_operator_fee_raw")
   );

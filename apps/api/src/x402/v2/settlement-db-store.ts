@@ -323,6 +323,29 @@ function validActualFeeBreakdown(value: FeeSplitActualFeeBreakdown | undefined):
     BigInt(value.totalFeeWei) === BigInt(value.l2FeeWei) + BigInt(value.l1FeeWei) + BigInt(value.operatorFeeWei);
 }
 
+const RECONCILIATION_OWNER_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+async function hasLiveReconciliationLease(transaction: SqlExecutor, ownerToken: string): Promise<boolean> {
+  if (!RECONCILIATION_OWNER_TOKEN.test(ownerToken)) return false;
+  const locked = await rows(transaction,
+    `SELECT owner_token
+       FROM x402_fee_split_reconciliation_leases
+      WHERE lease_key = 'global' AND owner_token = $1::uuid
+      FOR UPDATE`,
+    [ownerToken],
+  );
+  if (locked.length !== 1) return false;
+
+  // Evaluate time only after the row lock: renew/release/replacement cannot race this mutation.
+  const live = await rows<{ is_live: unknown }>(transaction,
+    `SELECT lease_expires_at > clock_timestamp() AS is_live
+       FROM x402_fee_split_reconciliation_leases
+      WHERE lease_key = 'global' AND owner_token = $1::uuid`,
+    [ownerToken],
+  );
+  return live[0]?.is_live === true;
+}
+
 function validateBudgetPolicy(policy: FeeSplitSettlementBudgetPolicy | undefined): void {
   if (!policy) return;
   if (!Number.isSafeInteger(policy.maxDailySettlements) || policy.maxDailySettlements < 1 ||
@@ -450,15 +473,23 @@ export function createFeeSplitSettlementDbStore(
 
     async touchPending(input) {
       if (!HASH_64.test(input.fingerprint) || !HASH_64.test(input.requestHash) || !validTransaction(input.transaction)) return false;
-      const updated = await rows(sqlClient,
-        `UPDATE x402_fee_split_settlements
-            SET updated_at = now()
-          WHERE fingerprint = $1 AND request_hash = $2 AND transaction_hash = $3
-            AND status IN ('prepared', 'submitted', 'unknown')
-          RETURNING id`,
-        [input.fingerprint.toLowerCase(), input.requestHash.toLowerCase(), input.transaction.toLowerCase()],
-      );
-      return updated.length === 1;
+      const update = async (executor: SqlExecutor) => {
+        const updated = await rows(executor,
+          `UPDATE x402_fee_split_settlements
+              SET updated_at = now()
+            WHERE fingerprint = $1 AND request_hash = $2 AND transaction_hash = $3
+              AND status IN ('prepared', 'submitted', 'unknown')
+            RETURNING id`,
+          [input.fingerprint.toLowerCase(), input.requestHash.toLowerCase(), input.transaction.toLowerCase()],
+        );
+        return updated.length === 1;
+      };
+      const ownerToken = input.reconciliationLeaseOwnerToken;
+      if (ownerToken === undefined) return update(sqlClient);
+      return sqlClient.begin(async (transaction) => {
+        if (!await hasLiveReconciliationLease(transaction, ownerToken)) return false;
+        return update(transaction);
+      });
     },
 
     async markPrepared(input): Promise<FeeSplitPrepareResult> {
@@ -624,6 +655,8 @@ export function createFeeSplitSettlementDbStore(
       if (!HASH_64.test(input.fingerprint) || !HASH_64.test(input.requestHash) || !validTransaction(input.transaction)) return false;
       const transactionHash = input.transaction.toLowerCase();
       return sqlClient.begin(async (transaction) => {
+        if (input.reconciliationLeaseOwnerToken !== undefined &&
+          !await hasLiveReconciliationLease(transaction, input.reconciliationLeaseOwnerToken)) return false;
         const updated = await rows(transaction,
           `UPDATE x402_fee_split_settlements
               SET status = 'submitted', submitted_at = COALESCE(submitted_at, now()), updated_at = now()
@@ -648,6 +681,8 @@ export function createFeeSplitSettlementDbStore(
       if (!HASH_64.test(input.fingerprint) || !HASH_64.test(input.requestHash) || !validTransaction(input.transaction)) return false;
       const transactionHash = input.transaction.toLowerCase();
       return sqlClient.begin(async (transaction) => {
+        if (input.reconciliationLeaseOwnerToken !== undefined &&
+          !await hasLiveReconciliationLease(transaction, input.reconciliationLeaseOwnerToken)) return false;
         const updated = await rows(transaction,
           `UPDATE x402_fee_split_settlements
               SET status = 'unknown', result = $4::jsonb, safe_error_code = 'settlement_nonce_conflict',
@@ -716,6 +751,8 @@ export function createFeeSplitSettlementDbStore(
       if (budgetPolicy?.maxDailyTotalFeeWei !== undefined && !validActualFeeBreakdown(input.actualFeeBreakdown)) return false;
       const transactionHash = input.transaction.toLowerCase();
       return sqlClient.begin(async (transaction) => {
+        if (input.reconciliationLeaseOwnerToken !== undefined &&
+          !await hasLiveReconciliationLease(transaction, input.reconciliationLeaseOwnerToken)) return false;
         const updated = await rows(transaction,
           `UPDATE x402_fee_split_settlements
               SET status = $4, receipt_block_number = $5::numeric, receipt_block_hash = $6,

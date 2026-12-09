@@ -106,6 +106,7 @@ async function retainPendingObservation(
   store: FeeSplitSettlementStore,
   record: FeeSplitSettlementRecord,
   shouldContinue: () => boolean | Promise<boolean>,
+  reconciliationLeaseOwnerToken?: string,
 ): Promise<boolean> {
   if (!record.transaction || !(await shouldContinue())) return true;
   try {
@@ -113,6 +114,7 @@ async function retainPendingObservation(
       fingerprint: record.fingerprint,
       requestHash: record.requestHash,
       transaction: record.transaction,
+      ...(reconciliationLeaseOwnerToken !== undefined ? { reconciliationLeaseOwnerToken } : {}),
     });
   } catch {
     return false;
@@ -144,6 +146,7 @@ async function replayExactPreparedBytes(input: {
   transactionCipher: SignedTransactionCipher;
   record: FeeSplitSettlementRecord;
   shouldContinue: () => boolean | Promise<boolean>;
+  reconciliationLeaseOwnerToken?: string;
 }): Promise<"submitted" | "unchanged" | "storage_conflict" | "lease_lost"> {
   const { record } = input;
   if (record.status !== "prepared" || !record.transaction || !record.encryptedSignedTransaction) return "unchanged";
@@ -161,6 +164,9 @@ async function replayExactPreparedBytes(input: {
       fingerprint: record.fingerprint,
       requestHash: record.requestHash,
       transaction: record.transaction,
+      ...(input.reconciliationLeaseOwnerToken !== undefined
+        ? { reconciliationLeaseOwnerToken: input.reconciliationLeaseOwnerToken }
+        : {}),
     }) ? "submitted" : "storage_conflict";
   } catch {
     // Keep the prepared outbox row intact; retries can only use these same signed bytes.
@@ -182,6 +188,7 @@ export async function reconcileFeeSplitSettlements(input: {
   receiptTimeoutMs?: number;
   confirmationsRequired?: number;
   finalityTimeoutMs?: number;
+  reconciliationLeaseOwnerToken?: string;
   shouldContinue?: () => boolean | Promise<boolean>;
 }): Promise<FeeSplitReconciliationSummary> {
   const batchSize = input.batchSize ?? 100;
@@ -235,7 +242,8 @@ export async function reconcileFeeSplitSettlements(input: {
     } catch {
       if (input.shouldContinue && !(await input.shouldContinue())) break;
       summary.pending += 1;
-      if (!(await retainPendingObservation(input.store, record, () => input.shouldContinue?.() ?? true))) summary.storageConflicts += 1;
+      if (!(await retainPendingObservation(input.store, record, () => input.shouldContinue?.() ?? true,
+        input.reconciliationLeaseOwnerToken))) summary.storageConflicts += 1;
       continue;
     }
     if (input.shouldContinue && !(await input.shouldContinue())) break;
@@ -264,6 +272,9 @@ export async function reconcileFeeSplitSettlements(input: {
                   requestHash: record.requestHash,
                   transaction: record.transaction,
                   result: nonceConflictResponse(record, lookup.transaction.hash),
+                  ...(input.reconciliationLeaseOwnerToken !== undefined
+                    ? { reconciliationLeaseOwnerToken: input.reconciliationLeaseOwnerToken }
+                    : {}),
                 });
                 if (!persisted) summary.storageConflicts += 1;
               } catch {
@@ -276,6 +287,9 @@ export async function reconcileFeeSplitSettlements(input: {
                   fingerprint: record.fingerprint,
                   requestHash: record.requestHash,
                   transaction: record.transaction,
+                  ...(input.reconciliationLeaseOwnerToken !== undefined
+                    ? { reconciliationLeaseOwnerToken: input.reconciliationLeaseOwnerToken }
+                    : {}),
                 }))) summary.storageConflicts += 1;
               } catch {
                 summary.storageConflicts += 1;
@@ -292,6 +306,9 @@ export async function reconcileFeeSplitSettlements(input: {
                 transactionCipher: input.transactionCipher,
                 record,
                 shouldContinue: () => input.shouldContinue?.() ?? true,
+                ...(input.reconciliationLeaseOwnerToken !== undefined
+                  ? { reconciliationLeaseOwnerToken: input.reconciliationLeaseOwnerToken }
+                  : {}),
               });
               if (replay === "lease_lost") break candidateLoop;
               if (replay === "storage_conflict") summary.storageConflicts += 1;
@@ -307,7 +324,8 @@ export async function reconcileFeeSplitSettlements(input: {
         }
       }
       summary.pending += 1;
-      if (!(await retainPendingObservation(input.store, record, () => input.shouldContinue?.() ?? true))) summary.storageConflicts += 1;
+      if (!(await retainPendingObservation(input.store, record, () => input.shouldContinue?.() ?? true,
+        input.reconciliationLeaseOwnerToken))) summary.storageConflicts += 1;
       continue;
     }
 
@@ -323,7 +341,8 @@ export async function reconcileFeeSplitSettlements(input: {
       if (finality.status === "awaiting_confirmations") summary.awaitingConfirmations += 1;
       else if (finality.status === "reorged") summary.reorgs += 1;
       else summary.finalityErrors += 1;
-      if (!(await retainPendingObservation(input.store, record, () => input.shouldContinue?.() ?? true))) summary.storageConflicts += 1;
+      if (!(await retainPendingObservation(input.store, record, () => input.shouldContinue?.() ?? true,
+        input.reconciliationLeaseOwnerToken))) summary.storageConflicts += 1;
       continue;
     }
 
@@ -336,7 +355,8 @@ export async function reconcileFeeSplitSettlements(input: {
       } catch {
         summary.pending += 1;
         summary.feeAccountingErrors += 1;
-        if (!(await retainPendingObservation(input.store, record, () => input.shouldContinue?.() ?? true))) {
+        if (!(await retainPendingObservation(input.store, record, () => input.shouldContinue?.() ?? true,
+          input.reconciliationLeaseOwnerToken))) {
           summary.storageConflicts += 1;
         }
         continue;
@@ -354,6 +374,9 @@ export async function reconcileFeeSplitSettlements(input: {
         fingerprint: record.fingerprint,
         requestHash: record.requestHash,
         transaction: record.transaction,
+        ...(input.reconciliationLeaseOwnerToken !== undefined
+          ? { reconciliationLeaseOwnerToken: input.reconciliationLeaseOwnerToken }
+          : {}),
         ...(receipt.blockNumber !== undefined ? { receiptBlockNumber: receipt.blockNumber.toString() } : {}),
         ...(receipt.blockHash !== undefined ? { receiptBlockHash: receipt.blockHash } : {}),
         ...(actualFeeBreakdown ? { actualFeeBreakdown } : {}),

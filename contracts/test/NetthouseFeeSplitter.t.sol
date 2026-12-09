@@ -22,6 +22,24 @@ interface Vm {
     function prank(address msgSender) external;
 }
 
+contract SelfFeeRecipientSplitterDeployer {
+    function deploy(address token, address quoteSigner, address pauseGuardian)
+        external
+        returns (NetthouseFeeSplitter)
+    {
+        address predictedSplitter = address(
+            uint160(
+                uint256(
+                    keccak256(
+                        abi.encodePacked(bytes1(0xd6), bytes1(0x94), address(this), bytes1(0x01))
+                    )
+                )
+            )
+        );
+        return new NetthouseFeeSplitter(token, quoteSigner, predictedSplitter, pauseGuardian);
+    }
+}
+
 contract NetthouseFeeSplitterTest {
     Vm private constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -130,6 +148,27 @@ contract NetthouseFeeSplitterTest {
         assertEq(returnedQuoteId, quoteId);
         assertEq(token.balanceOf(seller), sellerNet);
         assertEq(token.balanceOf(feeRecipient), fee);
+        assertEq(token.balanceOf(address(splitter)), 0);
+    }
+
+    function testRejectsSplitterAsFeeRecipientInConstructor() public {
+        SelfFeeRecipientSplitterDeployer deployer = new SelfFeeRecipientSplitterDeployer();
+
+        vm.expectRevert(NetthouseFeeSplitter.InvalidFeeRecipient.selector);
+        deployer.deploy(address(token), quoteSigner, guardian);
+    }
+
+    function testRejectsSplitterAsSeller() public {
+        NetthouseFeeSplitter.FeeQuote memory quote = _newQuote(500, 1_000_000);
+        quote.seller = address(splitter);
+        NetthouseFeeSplitter.ReceiveAuthorization memory authorization = _newAuthorization(quote);
+        bytes memory quoteSignature = _signQuote(quote, QUOTE_SIGNER_PK);
+        bytes memory buyerSignature = _signAuthorization(authorization, BUYER_PK);
+
+        vm.expectRevert(NetthouseFeeSplitter.InvalidSeller.selector);
+        splitter.splitAndSettle(quote, authorization, quoteSignature, buyerSignature);
+
+        assertEq(token.balanceOf(buyer), 2_000_000_000);
         assertEq(token.balanceOf(address(splitter)), 0);
     }
 
@@ -315,6 +354,18 @@ contract NetthouseFeeSplitterTest {
         authorization.validAfter = block.timestamp + 1;
         bytes memory quoteSignature = _signQuote(quote, QUOTE_SIGNER_PK);
         bytes memory buyerSignature = _signAuthorization(authorization, BUYER_PK);
+
+        vm.expectRevert(NetthouseFeeSplitter.AuthorizationNotYetValid.selector);
+        splitter.splitAndSettle(quote, authorization, quoteSignature, buyerSignature);
+    }
+
+    function testRejectsAuthorizationAtExactValidAfterBoundary() public {
+        NetthouseFeeSplitter.FeeQuote memory quote = _newQuote(500, 1_000_000);
+        NetthouseFeeSplitter.ReceiveAuthorization memory authorization = _newAuthorization(quote);
+        authorization.validAfter = block.timestamp;
+        bytes memory quoteSignature = _signQuote(quote, QUOTE_SIGNER_PK);
+        bytes memory buyerSignature = _signAuthorization(authorization, BUYER_PK);
+        vm.warp(authorization.validAfter);
 
         vm.expectRevert(NetthouseFeeSplitter.AuthorizationNotYetValid.selector);
         splitter.splitAndSettle(quote, authorization, quoteSignature, buyerSignature);

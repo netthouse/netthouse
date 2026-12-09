@@ -65,6 +65,54 @@ export interface ProductionX402V2ChainReader {
   }): Promise<unknown>;
 }
 
+const REQUIRED_PRODUCTION_X402_V2_SCHEMA_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  x402_fee_split_settlements: [
+    "id", "fingerprint", "request_hash", "reservation_token", "status", "network", "quote_id",
+    "payer_address", "seller_address", "fee_recipient_address", "token_address", "splitter_address",
+    "gross_raw", "fee_bps", "resource_hash", "policy_hash", "transaction_hash", "receipt_block_number",
+    "receipt_block_hash", "result", "safe_error_code", "created_at", "updated_at", "submitted_at",
+    "completed_at", "outbox_version", "transaction_chain_id", "relayer_address", "relayer_nonce",
+    "transaction_plan", "encrypted_signed_transaction", "prepared_at", "gas_cost_raw",
+    "total_fee_reserve_raw", "actual_l2_fee_raw", "actual_l1_fee_raw", "actual_operator_fee_raw",
+    "actual_total_fee_raw",
+  ],
+  x402_fee_split_reconciliation_leases: [
+    "lease_key", "owner_token", "lease_expires_at", "updated_at",
+  ],
+};
+
+const REQUIRED_PRODUCTION_X402_V2_SCHEMA_VALUES = Object.entries(REQUIRED_PRODUCTION_X402_V2_SCHEMA_COLUMNS)
+  .flatMap(([tableName, columns]) => columns.map((columnName) => `('${tableName}', '${columnName}')`))
+  .join(",\n    ");
+
+const PRODUCTION_X402_V2_SCHEMA_READINESS_QUERY = `
+  WITH required_columns (table_name, column_name) AS (
+    VALUES ${REQUIRED_PRODUCTION_X402_V2_SCHEMA_VALUES}
+  )
+  SELECT required.table_name, required.column_name
+    FROM required_columns AS required
+   WHERE NOT EXISTS (
+     SELECT 1
+       FROM information_schema.columns AS installed
+      WHERE installed.table_schema = current_schema()
+        AND installed.table_name = required.table_name
+        AND installed.column_name = required.column_name
+   )
+`;
+
+export type ProductionX402V2SchemaQuery = (statement: string) => Promise<unknown[]>;
+
+/** Uses only read-only catalog metadata and never exposes the underlying DB error. */
+export async function assertProductionX402V2SchemaReady(query: ProductionX402V2SchemaQuery): Promise<void> {
+  try {
+    const missingColumns = await query(PRODUCTION_X402_V2_SCHEMA_READINESS_QUERY);
+    if (Array.isArray(missingColumns) && missingColumns.length === 0) return;
+  } catch {
+    // Do not surface driver errors, which may include connection details or credentials.
+  }
+  throw new Error("Production x402 v2 database schema is not ready");
+}
+
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name]?.trim();
   if (!value) throw new Error(`${name} is required when Production x402 v2 is enabled`);

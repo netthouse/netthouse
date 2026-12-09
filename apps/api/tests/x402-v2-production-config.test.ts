@@ -3,6 +3,7 @@ import { getAddress, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   assertProductionX402V2OnchainReady,
+  assertProductionX402V2SchemaReady,
   BASE_MAINNET_USDC_ADDRESS,
   loadProductionX402V2Config,
   type ProductionX402V2ChainReader,
@@ -68,6 +69,56 @@ function makeReader(overrides: Partial<ProductionX402V2ChainReader> = {}): Produ
 describe("Base Mainnet x402 v2 production gate", () => {
   it("stays disabled by default and returns no production credentials", () => {
     expect(loadProductionX402V2Config({ NODE_ENV: "production" })).toBeUndefined();
+  });
+
+  it("checks the complete 0015–0019 schema with a read-only injected query", async () => {
+    const requiredColumns = [
+      ["x402_fee_split_settlements", "id"],
+      ["x402_fee_split_settlements", "transaction_plan"],
+      ["x402_fee_split_settlements", "gas_cost_raw"],
+      ["x402_fee_split_settlements", "total_fee_reserve_raw"],
+      ["x402_fee_split_settlements", "actual_l2_fee_raw"],
+      ["x402_fee_split_settlements", "actual_l1_fee_raw"],
+      ["x402_fee_split_settlements", "actual_operator_fee_raw"],
+      ["x402_fee_split_settlements", "actual_total_fee_raw"],
+      ["x402_fee_split_reconciliation_leases", "lease_key"],
+      ["x402_fee_split_reconciliation_leases", "owner_token"],
+      ["x402_fee_split_reconciliation_leases", "lease_expires_at"],
+      ["x402_fee_split_reconciliation_leases", "updated_at"],
+    ];
+    const query = vi.fn(async (statement: string) => {
+      expect(statement).toContain("information_schema.columns");
+      expect(statement).toContain("current_schema()");
+      for (const [tableName, columnName] of requiredColumns) {
+        expect(statement).toContain(`('${tableName}', '${columnName}')`);
+      }
+      return [];
+    });
+
+    await expect(assertProductionX402V2SchemaReady(query)).resolves.toBeUndefined();
+    expect(query).toHaveBeenCalledOnce();
+  });
+
+  it("fails closed with a generic error when required schema is missing", async () => {
+    const query = vi.fn(async () => [{
+      table_name: "x402_fee_split_settlements",
+      column_name: "actual_total_fee_raw",
+    }]);
+
+    await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
+      "Production x402 v2 database schema is not ready",
+    );
+  });
+
+  it("does not surface a database exception that might contain a credential-bearing URL", async () => {
+    const query = vi.fn(async () => {
+      throw new Error("postgresql://operator:secret-token@db.invalid/netthouse");
+    });
+
+    await expect(assertProductionX402V2SchemaReady(query)).rejects.toThrow(
+      "Production x402 v2 database schema is not ready",
+    );
+    await expect(assertProductionX402V2SchemaReady(query)).rejects.not.toThrow("secret-token");
   });
 
   it("loads only explicit Base Mainnet settings and validates the dedicated keyring", () => {

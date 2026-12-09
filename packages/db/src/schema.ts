@@ -742,7 +742,7 @@ export const x402FeeSplitSettlements = pgTable(
     ),
     check(
       "x402_fee_split_settlements_actual_fee_components_check",
-      sql`(${t.actualL2FeeRaw} is null and ${t.actualL1FeeRaw} is null and ${t.actualOperatorFeeRaw} is null and ${t.actualTotalFeeRaw} is null) or (${t.actualL2FeeRaw} > 0 and ${t.actualL1FeeRaw} >= 0 and ${t.actualOperatorFeeRaw} >= 0 and ${t.actualTotalFeeRaw} > 0 and ${t.actualTotalFeeRaw} = ${t.actualL2FeeRaw} + ${t.actualL1FeeRaw} + ${t.actualOperatorFeeRaw})`,
+      sql`(${t.actualL2FeeRaw} is null and ${t.actualL1FeeRaw} is null and ${t.actualOperatorFeeRaw} is null and ${t.actualTotalFeeRaw} is null) or (${t.actualL2FeeRaw} is not null and ${t.actualL1FeeRaw} is not null and ${t.actualOperatorFeeRaw} is not null and ${t.actualTotalFeeRaw} is not null and ${t.actualL2FeeRaw} > 0 and ${t.actualL1FeeRaw} >= 0 and ${t.actualOperatorFeeRaw} >= 0 and ${t.actualTotalFeeRaw} > 0 and ${t.actualTotalFeeRaw} = ${t.actualL2FeeRaw} + ${t.actualL1FeeRaw} + ${t.actualOperatorFeeRaw})`,
     ),
     check(
       "x402_fee_split_settlements_receipt_check",

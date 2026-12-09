@@ -475,6 +475,135 @@ describe("x402 fee-split outbox against isolated PostgreSQL 16", () => {
     await closeSql();
   });
 
+  it("rejects partial actual fee breakdowns while allowing all-null and complete values", async () => {
+    const reservation = await reserve(await makeCall());
+    const db = sql;
+    if (!db) throw new Error("PostgreSQL connection is not open");
+
+    const feeColumns = [
+      "actual_l2_fee_raw",
+      "actual_l1_fee_raw",
+      "actual_operator_fee_raw",
+      "actual_total_fee_raw",
+    ] as const;
+    const readFees = async () => {
+      const rows = await db.unsafe(
+        `SELECT actual_l2_fee_raw::text AS actual_l2_fee_raw,
+                actual_l1_fee_raw::text AS actual_l1_fee_raw,
+                actual_operator_fee_raw::text AS actual_operator_fee_raw,
+                actual_total_fee_raw::text AS actual_total_fee_raw
+           FROM x402_fee_split_settlements WHERE fingerprint = $1`,
+        [reservation.record.fingerprint],
+      );
+      return rows[0];
+    };
+
+    expect(await readFees()).toEqual({
+      actual_l2_fee_raw: null,
+      actual_l1_fee_raw: null,
+      actual_operator_fee_raw: null,
+      actual_total_fee_raw: null,
+    });
+
+    await db.unsafe(
+      `UPDATE x402_fee_split_settlements
+          SET actual_l2_fee_raw = 100, actual_l1_fee_raw = 20,
+              actual_operator_fee_raw = 10, actual_total_fee_raw = 130
+        WHERE fingerprint = $1`,
+      [reservation.record.fingerprint],
+    );
+    expect(await readFees()).toEqual({
+      actual_l2_fee_raw: "100",
+      actual_l1_fee_raw: "20",
+      actual_operator_fee_raw: "10",
+      actual_total_fee_raw: "130",
+    });
+
+    for (const column of feeColumns) {
+      await expect(
+        db.unsafe(
+          `UPDATE x402_fee_split_settlements SET ${column} = NULL WHERE fingerprint = $1`,
+          [reservation.record.fingerprint],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
+    }
+    expect(await readFees()).toEqual({
+      actual_l2_fee_raw: "100",
+      actual_l1_fee_raw: "20",
+      actual_operator_fee_raw: "10",
+      actual_total_fee_raw: "130",
+    });
+  });
+
+  it("rejects stale-owner finalization after lease replacement while allowing the current owner to finalize", async () => {
+    const call = await makeCall();
+    const reservation = await reserve(call);
+    const prepared = await getStore().markPrepared({
+      fingerprint: reservation.record.fingerprint,
+      requestHash: reservation.record.requestHash,
+      transaction: HASH_A,
+      transactionPlan: makePlan(call),
+      encryptedSignedTransaction: TEST_CIPHER.encrypt(SERIALIZED_A),
+    });
+    if (prepared.kind !== "prepared") throw new Error("Expected a prepared settlement");
+    expect(await getStore().markSubmitted({
+      fingerprint: reservation.record.fingerprint,
+      requestHash: reservation.record.requestHash,
+      transaction: HASH_A,
+    })).toBe(true);
+
+    const db = sql;
+    if (!db) throw new Error("PostgreSQL connection is not open");
+    const leases = getLeaseStore();
+    const ownerA = randomUUID();
+    const ownerB = randomUUID();
+    const readSettlementRow = async () => (await db.unsafe(
+      "SELECT * FROM x402_fee_split_settlements WHERE fingerprint = $1",
+      [reservation.record.fingerprint],
+    ))[0];
+    const finalization = {
+      fingerprint: reservation.record.fingerprint,
+      requestHash: reservation.record.requestHash,
+      transaction: HASH_A,
+      receiptBlockNumber: "123",
+      receiptBlockHash: BLOCK_HASH,
+      status: "confirmed" as const,
+      result: {
+        success: true,
+        transaction: HASH_A,
+        network: NETWORK,
+        payer: BUYER_ACCOUNT.address,
+        amount: "50000",
+      },
+    };
+
+    try {
+      expect(await leases.tryAcquire({ ownerToken: ownerA, leaseDurationMs: 5_000 })).toBe(true);
+      expect(await leases.release(ownerA)).toBe(true);
+      expect(await leases.tryAcquire({ ownerToken: ownerB, leaseDurationMs: 5_000 })).toBe(true);
+
+      const beforeStaleAttempt = await readSettlementRow();
+      expect(await getStore().finalize({
+        ...finalization,
+        reconciliationLeaseOwnerToken: ownerA,
+      })).toBe(false);
+      expect(await readSettlementRow()).toEqual(beforeStaleAttempt);
+
+      expect(await getStore().finalize({
+        ...finalization,
+        reconciliationLeaseOwnerToken: ownerB,
+      })).toBe(true);
+      expect(await getStore().get(reservation.record.fingerprint)).toMatchObject({
+        status: "confirmed",
+        transaction: HASH_A,
+        receiptBlockNumber: "123",
+      });
+    } finally {
+      await leases.release(ownerA);
+      await leases.release(ownerB);
+    }
+  });
+
   it("coordinates one lease across PostgreSQL clients and recovers an orphaned lease after expiry", async () => {
     const competingSql = openSql();
     const competingLeaseStore = createFeeSplitReconciliationLeaseStore(

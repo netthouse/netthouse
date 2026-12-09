@@ -67,6 +67,7 @@ contract NetthouseFeeSplitter {
 
     error ZeroAddress();
     error InvalidToken();
+    error InvalidFeeRecipient();
     error WrongChain();
     error WrongSplitter();
     error WrongToken();
@@ -115,6 +116,7 @@ contract NetthouseFeeSplitter {
             usdc_ == address(0) || quoteSigner_ == address(0) || feeRecipient_ == address(0)
                 || pauseGuardian_ == address(0)
         ) revert ZeroAddress();
+        if (feeRecipient_ == address(this)) revert InvalidFeeRecipient();
         if (usdc_.code.length == 0) revert InvalidToken();
 
         usdc = IEip3009USDC(usdc_);
@@ -224,7 +226,10 @@ contract NetthouseFeeSplitter {
         if (quote.splitter != address(this)) revert WrongSplitter();
         if (quote.token != address(usdc)) revert WrongToken();
         if (quote.feeRecipient != feeRecipient) revert FeeRecipientMismatch();
-        if (quote.seller == address(0) || quote.seller == feeRecipient) revert InvalidSeller();
+        if (
+            quote.seller == address(0) || quote.seller == feeRecipient
+                || quote.seller == address(this)
+        ) revert InvalidSeller();
         if (quote.gross == 0) revert InvalidAmount();
         if (quote.feeBps > MAX_FEE_BPS) revert FeeCapExceeded();
         if (quote.salt == bytes32(0)) revert InvalidQuoteSalt();

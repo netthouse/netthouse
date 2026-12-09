@@ -1,58 +1,52 @@
 # Локальный аудит x402 Base Mainnet и fee splitter — 9 декабря 2026
 
-**Вывод:** полный Base fee accounting завершён в локальной рабочей ветке и прошёл локальные проверки. Платный x402 API всё ещё не готов к Production. В `.env.example` сохранён `X402_V2_PRODUCTION_ENABLED=false`; выбраны стартовые all-in reserve caps. Локальный x402-only commit создан, но GitHub отклонил push с `403`; PR не создан. Mainnet splitter не развёрнут.
+**Вывод:** x402 v2 и fee splitter ещё не готовы к платному Production. В локальной копии устранены четыре выявленных дефекта: self-seller, частичный `NULL` в actual-fee полях, устаревший lease-owner при reconciliation записи и запуск платного маршрута без схемы БД. Эти исправления не входят в опубликованный PR #19 и пока не запушены. Production-переключатель не включался, Mainnet splitter не развёртывался.
 
-## Что проверено
+## Состояние PR и Production
 
-Production x402 v2 активируется только при точном значении `X402_V2_PRODUCTION_ENABLED=true` и `NODE_ENV=production`. Конфигурация проверяет HTTPS RPC, удалённый PostgreSQL с TLS, роли и ключи, keyring, цену, комиссию, finality и лимиты. API запускает read-only startup-проверки сети, USDC, runtime code hash splitter и его конфигурации. Render workspace найден, но `list_services` вернул `forbidden`; его настройки и env values не читались. Через Neon проверены только project/branch metadata; SQL, schema и migration history не читались.
+PR #19 открыт от `work/x402-fee-split-main-ready-569568c` в `main`. Его опубликованный head — `7dea6d80e8cccfae1f3bfd4500ff9e06a74f085f`, base — `ade65d69a27da1f7ca5580e900638612230cb758`. На опубликованном PR зелёные CI и два Vercel Preview, но review отсутствует. GitHub Actions запускает lint и TypeScript typecheck, не Foundry tests. PR не слит. [1]
 
-Маркетинговый сайт, опубликованный отдельным PR #18, не подтверждает готовность платного API. Legacy x402 путь также не является новым атомарным fee-split API.
+На предоставленном экране Render API service `netthouse-api` работал с ветки `main` на commit `ade65d6`. В переменных показаны старые `X402_NETWORK`, `X402_PRIVATE_KEY`, `X402_SELLER_ADDRESS`; `X402_V2_PRODUCTION_ENABLED` не показан. Новый v2 код пока не в `main`; его Production-конфигурация активируется только при точном значении `true`. Render не менялся, значения секретов не раскрывались.
 
-Повторные локальные проверки завершились так:
+Локальный follow-up включает только x402 v2/fee-split код и эти audit-файлы. В дереве остаются отдельные изменения сайта и сгенерированные артефакты; они не включены в follow-up. Никаких коммитов, push, merge, Render/Neon изменений, Production-миграций, платежей или Mainnet-транзакций не было.
 
-- API TypeScript typecheck — успешно.
-- Полный API suite — **320 passed, 1 skipped**. Отдельный opt-in API → Anvil E2E, который пропускается по умолчанию, прошёл **1/1**.
-- `forge test --offline -vv` — **27/27 passed**.
-- Временная loopback PostgreSQL + Anvil integration — **12/12 passed**, включая concurrency для total-fee cap, блокировку активных legacy-записей без all-in reserve и восстановление после принятия транзакции Anvil.
-- Backup/restore/rollback rehearsal на временной loopback PostgreSQL прошёл с миграциями 0015–0019. Проверены новые reserve/actual-fee колонки, ограничения, история Drizzle, резерв prepared transaction и восстановление фактических комиссий.
-- `git diff --check`, `bash -n`, JSON migration journal и `drizzle-kit check` — успешно.
-- Добавлен guarded Foundry deployment preflight для фиксированных Base USDC и constructor roles. `forge fmt --check` и `forge build --offline` прошли; loopback Anvil подтвердил отказ на chain ID 31337 до чтения ключей и без broadcast. На Base скрипт не запускался. Предыдущий Foundry lint показал предупреждения по внешним вызовам, signature recovery, timestamps, порядку событий и округлению fee; независимый security review не выполнен.
-- После обновления выбранных caps typecheck, целевой production-config suite (**8/8**), `drizzle-kit check` и `git diff --check` тоже прошли. Тестовая конфигурация совпадает с утверждёнными all-in caps.
+## Что исправлено локально
 
-Локальный Anvil использовал chain ID `31337`, без fork. Тестовые PostgreSQL-кластеры и Anvil слушали только loopback и удалены после запусков. Base RPC, Render settings/deploys, соединение или SQL к удалённой БД, Production migration, Mainnet-транзакции, платежи и invoice не использовались. Render workspace/service-list и Neon project/branch metadata проверялись только read-only.
+Контракт теперь отклоняет seller, равный splitter, и fee recipient, равный splitter. Это закрывает конфигурацию, при которой seller share мог навсегда остаться на контракте. Foundry тесты также проверяют точную границу `validAfter`.
 
-## Разбор Foundry lint warnings
+Миграция 0019 теперь разрешает только два состояния actual-fee колонок: все четыре `NULL` или все четыре заполнены валидными значениями. PostgreSQL integration тест проверяет оба допустимых состояния и отклоняет частичный `NULL`.
 
-Предыдущий Foundry lint отметил вопросы вокруг внешних token calls и reentrancy, `ecrecover`, timestamp-проверок, порядка событий и округления fee. В восстановленной среде `forge` отсутствует в `PATH`, поэтому исходный lint сейчас не воспроизводился; предупреждения не подавлялись.
+Reconciliation worker передаёт UUID lease-owner token каждой записи settlement. PostgreSQL store блокирует строку глобального lease и проверяет владельца и срок lease в той же транзакции, что и `touchPending`, `markSubmitted`, `markNonceConflict` или `finalize`. Интеграционный тест подтверждает, что старый владелец не может финализировать запись после передачи lease новому worker.
 
-Часть рисков имеет локальные проверки: settlement защищён `nonReentrant`; low-level `transfer` проверяет успешность вызова и, если возвращены данные, требует ABI-значение `true`. Mock-тест проверяет callback-reentrancy во время token transfer и атомарный rollback. Подписи ограничены 65 байтами, `v` — 27/28, `s` — low-s; тесты покрывают неверного подписанта и high-s для обеих подписей. Тесты проверяют истечение quote/authorization, точные данные `PaymentSplit`, округление вниз на малых суммах и расчёт при максимальном `gross`. Контракт намеренно испускает `PaymentSplit` после обоих переводов; тест сравнивает поля события.
+При включённой Production-конфигурации startup теперь проверяет через read-only `information_schema`, что присутствуют таблицы и колонки миграций 0015–0019. Проверка выполняется до настройки Production store, on-chain readiness и регистрации платного маршрута. При неполной схеме процесс завершается с безопасной общей ошибкой. Тесты этого gate используют mocks; удалённая БД не подключалась.
 
-Эти проверки не закрывают независимый аудит. До Mainnet review должен отдельно проверить повторный вход во время `receiveWithAuthorization`, ответы token с пустыми, короткими и malformed return data, точные границы `validAfter`/`validBefore`, EIP-712/EIP-3009 vectors и deploy script. Fee округляется вниз по формуле; при малом gross комиссия может быть нулевой — это зафиксировано тестом и должно совпадать с бизнес-политикой. Локальные mock-тесты не являются подтверждением поведения канонического USDC на Mainnet.
+## Проверки
 
-## Что добавлено в Base fee accounting
+Итоговый локальный прогон после объединения всех исправлений:
 
-Перед отправкой подписанной транзакции код оценивает L2 execution reserve, L1 fee и operator fee. Для L1 используется большее из `getL1Fee(bytes)` и `getL1FeeUpperBound(txSize)`. Operator reserve оценивается через Base GasPriceOracle по лимиту газа. Сумма сохраняется в `total_fee_reserve_raw` вместе с тем же durable outbox hash и подписанными bytes.
+- API typecheck прошёл; unit suite — **324 passed, 1 skipped**.
+- Временная PostgreSQL на loopback — **13/13 passed**, включая stale-owner fencing, частичные actual-fee значения, concurrent reservations и восстановление outbox.
+- `drizzle-kit check` и `git diff --check` прошли.
+- `forge fmt --check` прошёл; Foundry tests — **30/30 passed**; `forge build --offline` прошёл.
+- Foundry build продолжает выдавать статические предупреждения по external-call/reentrancy, `ecrecover`, timestamp, порядку событий и округлению. Независимый security audit не проводился.
 
-PostgreSQL store атомарно проверяет daily и per-settlement L2 и all-in budgets до статуса `prepared`. Предыдущие активные транзакции без надёжного total-fee reserve блокируют новую отправку. Для дневного лимита берётся фактическая комиссия уже финализированных транзакций и резерв тех, что ещё не завершены.
+CI PR #19 не проверяет Solidity. Локальные Foundry результаты относятся к незапушенному follow-up дереву и не являются CI-статусом PR.
 
-При финализации сохраняются отдельные L2, L1 и operator fee и их сумма. L2 считается как `gasUsed × effectiveGasPrice`, L1 берётся из `l1Fee` receipt, а operator fee читается из GasPriceOracle на block number receipt. Сумма проверяется на соответствие компонентам. Если receipt или RPC не дают нужный компонент, код оставляет settlement в pending и не подставляет ноль. Для восстановления после рестарта действует та же проверка.
+## Оставшиеся Production blockers
 
-Предварительный reserve не является гарантией максимального будущего расхода: L1 fee меняется до inclusion, а фактическая сумма может превысить оценку. Поэтому лимит ограничивает допустимый reserve до отправки, но не обещает абсолютный on-chain spend cap. После выявленного превышения фактическая сумма учитывается в дневном бюджете и препятствует новым settlement сверх лимита. Base описывает полную комиссию как сумму L2 execution fee, L1 security fee и возможной operator fee. [2]
+1. Сначала нужно перенести локальный follow-up в PR #19, запустить проверки на точном PR head и пройти code review. До этого опубликованный PR не содержит перечисленных исправлений.
+2. Терминальные settlement со статусом `confirmed` или `failed` не перечитываются после finality. Reconciliation выбирает только `reserved`, `prepared`, `submitted` и `unknown`. Политика поздней reorg, мониторинг уже завершённых hash и действия при откате состояния не реализованы.
+3. All-in caps ограничивают оценку L2/L1/operator комиссии до broadcast, а не абсолютный фактический расход. L1 и operator fee могут измениться до включения транзакции.
+4. Mainnet splitter не развёрнут и не прошёл независимую проверку адреса, constructor roles и runtime code hash. Контрактные lint warnings требуют отдельного security review.
+5. Миграции 0015–0019 не запускались на удалённой Production БД. Backup/restore/rollback rehearsal был только локальным.
+6. Render flag и новые Production-переменные не настроены. Для живого запуска ещё нужны точный RPC, splitter, ключи в secret store, финальные price/fee/finality значения, газовое финансирование relayer и pause guardian, а также владельцы alerting и pause runbook.
 
-## Лимиты и оставшиеся Production blockers
+Выбранные стартовые лимиты остаются `10` settlements/day, `0.00005 ETH` L2/day и `0.000005 ETH` L2/settlement, плюс `0.0001 ETH` all-in reserve/day и `0.00001 ETH` all-in reserve/settlement. Они хранятся в локальном `.env.example` и не задавались в Render.
 
-Ранее согласованные `10` settlement в сутки, `0.00005 ETH` в сутки и `0.000005 ETH` на settlement ограничивают только L2-компоненту. По просьбе владельца выбраны стартовые total-fee reserve caps: `0.0001 ETH` в сутки и `0.00001 ETH` на settlement. Это ровно 2× соответствующих L2 лимитов и позволяет до 10 settlement в сутки при резерве до дневного предела на каждом запросе. Значения записаны только в локальный `.env.example`; в Render они не задавались.
-
-Эти caps ограничивают оценку до broadcast, а не фактическую on-chain комиссию. Изменение fee-параметров до inclusion может увеличить фактический расход сверх резерва.
-
-До платного Production остаются отдельные внешние решения и действия: развернуть и независимо проверить Mainnet splitter, constructor roles и runtime code hash; подтвердить контроль ключей и необходимое финансирование; выбрать цену, fee и условия market-data route; проверить подходящий RPC для чтения Base receipt и исторического `getOperatorFee` на block number включения. Если RPC не поддерживает такие чтения, settlement будет оставаться pending до доступности достоверных данных.
-
-Production migration 0015–0019 на точной удалённой БД и конкретный release требуют подтверждённых targets. Независимый security audit и incident/pause runbook также не завершены. В этом рабочем дереве Production должен оставаться выключенным. Локальный commit не опубликован; push получил `403`. PR, merge, deployment и платежей не было.
-
-Base Mainnet USDC в коде закреплён как `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`, указанный Circle. [1] Контракт использует EIP-3009 `receiveWithAuthorization` для атомарного fee split. [3]
+Base Mainnet USDC закреплён в коде как `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`. Контракт проводит атомарный fee split через EIP-3009 `receiveWithAuthorization`. [2] [3]
 
 ## Источники
 
-[1]: https://developers.circle.com/stablecoins/usdc-contract-addresses "Circle USDC contract addresses"
-[2]: https://docs.base.org/specifications/transactions/network-fees "Base network fees"
+[1]: https://github.com/netthouse/netthouse/pull/19 "Netthouse PR 19"
+[2]: https://developers.circle.com/stablecoins/usdc-contract-addresses "Circle USDC contract addresses"
 [3]: https://eips.ethereum.org/EIPS/eip-3009 "EIP-3009 transfer with authorization"

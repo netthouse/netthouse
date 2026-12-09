@@ -66,6 +66,44 @@ describe("fee-split reconciliation worker lease", () => {
     expect(await leases.release(stranger)).toBe(true);
   });
 
+  it("passes its random lease owner token to reconciliation settlement mutations", async () => {
+    const acquiredTokens: string[] = [];
+    const leaseStore: FeeSplitReconciliationLeaseStore = {
+      tryAcquire: vi.fn(async ({ ownerToken }) => { acquiredTokens.push(ownerToken); return true; }),
+      renew: vi.fn(async () => true),
+      release: vi.fn(async () => true),
+    };
+    const record = {
+      fingerprint: "a".repeat(64),
+      requestHash: "b".repeat(64),
+      status: "submitted",
+      transaction: `0x${"c".repeat(64)}` as Hex,
+    } as FeeSplitSettlementRecord;
+    const touchPending = vi.fn(async () => true);
+    const store = {
+      listReconciliationCandidates: vi.fn().mockResolvedValue([record]),
+      touchPending,
+    } as unknown as FeeSplitSettlementStore;
+    const chain: FeeSplitChainClient = {
+      ...CHAIN,
+      waitForReceipt: vi.fn().mockResolvedValue(null),
+    };
+    const worker = makeWorker({ store, leaseStore, chain });
+
+    try {
+      await worker.runOnce();
+      expect(acquiredTokens).toHaveLength(1);
+      expect(acquiredTokens[0]).toMatch(/^[0-9a-f-]{36}$/i);
+      expect(touchPending).toHaveBeenCalledWith(expect.objectContaining({
+        fingerprint: record.fingerprint,
+        requestHash: record.requestHash,
+        reconciliationLeaseOwnerToken: acquiredTokens[0],
+      }));
+    } finally {
+      await worker.stop();
+    }
+  });
+
   it("serializes two worker instances sharing a lease and releases it after runOnce", async () => {
     const candidateGate = deferred<FeeSplitSettlementRecord[]>();
     const listReconciliationCandidates = vi.fn(() => candidateGate.promise);

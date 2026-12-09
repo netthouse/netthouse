@@ -85,7 +85,12 @@ export interface FeeSplitSettlementStore {
   reserve(call: FeeSplitCall): Promise<FeeSplitReservationResult>;
   get(fingerprint: string): Promise<FeeSplitSettlementRecord | null>;
   listReconciliationCandidates(limit: number): Promise<FeeSplitSettlementRecord[]>;
-  touchPending(input: { fingerprint: string; requestHash: string; transaction: Hex }): Promise<boolean>;
+  touchPending(input: {
+    fingerprint: string;
+    requestHash: string;
+    transaction: Hex;
+    reconciliationLeaseOwnerToken?: string;
+  }): Promise<boolean>;
   markPrepared(input: {
     fingerprint: string;
     requestHash: string;
@@ -97,12 +102,14 @@ export interface FeeSplitSettlementStore {
     fingerprint: string;
     requestHash: string;
     transaction: Hex;
+    reconciliationLeaseOwnerToken?: string;
   }): Promise<boolean>;
   markNonceConflict(input: {
     fingerprint: string;
     requestHash: string;
     transaction: Hex;
     result: SettleResponse;
+    reconciliationLeaseOwnerToken?: string;
   }): Promise<boolean>;
   markPreparationFailed(input: {
     fingerprint: string;
@@ -130,6 +137,7 @@ export interface FeeSplitSettlementStore {
     actualFeeBreakdown?: FeeSplitActualFeeBreakdown;
     status: FeeSplitTerminalStatus;
     result: SettleResponse;
+    reconciliationLeaseOwnerToken?: string;
   }): Promise<boolean>;
 }
 
