@@ -264,6 +264,31 @@ describe("local x402 v2 Fastify bridge", () => {
     }
   });
 
+  it("returns a fresh challenge for malformed accepted requirements instead of a 500", async () => {
+    const { app } = await makeApp();
+    try {
+      const malformedHeader = Buffer.from(JSON.stringify({
+        x402Version: 2,
+        accepted: {
+          scheme: "exact",
+          network: NETWORK,
+          amount: "50000",
+          maxTimeoutSeconds: 60,
+        },
+      })).toString("base64");
+      const response = await app.inject({
+        method: "GET",
+        url: LOCAL_FEE_SPLIT_RESOURCE_PATH,
+        headers: { "PAYMENT-SIGNATURE": malformedHeader },
+      });
+
+      expect(response.statusCode).toBe(402);
+      expect(response.headers["payment-required"]).toBeDefined();
+    } finally {
+      await app.close();
+    }
+  });
+
   it("completes two independent same-buyer payments with fresh one-time quote nonces", async () => {
     const { app, adapter } = await makeApp();
     try {
@@ -296,6 +321,22 @@ describe("local x402 v2 Fastify bridge", () => {
       expect(secondPaid.statusCode).toBe(200);
       expect(decodePaymentResponseHeader(String(secondPaid.headers["payment-response"]))).toMatchObject({ success: true });
       expect(adapter.settle).toHaveBeenCalledTimes(2);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps process-local settlement limiting disabled unless explicitly configured", async () => {
+    const { app } = await makeApp();
+    try {
+      for (let index = 0; index < 31; index += 1) {
+        const response = await app.inject({
+          method: "POST",
+          url: `${FEE_SPLIT_FACILITATOR_PREFIX}/settle`,
+          payload: {},
+        });
+        expect(response.statusCode).toBe(400);
+      }
     } finally {
       await app.close();
     }

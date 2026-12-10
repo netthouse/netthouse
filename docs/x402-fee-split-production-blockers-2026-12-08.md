@@ -2,6 +2,8 @@
 
 ## Release state
 
+> Это снимок состояния на 9 декабря. Актуальные локальные проверки и оставшиеся действия на 10 декабря приведены в [отчёте подготовки к Production](x402-fee-split-production-readiness-2026-12-10.md).
+
 PR #19 remains open and unmerged from `work/x402-fee-split-main-ready-569568c` into `main`. Its published head is `d3d1d1e9e6995d184802ce4e44844577706400fc`; base is `ade65d69a27da1f7ca5580e900638612230cb758`. It is mergeable. GitHub Actions `lint-and-build` and the Vercel Preview check pass on d3d1d1e. No formal review has been submitted. The PR description still reports old test counts. [1] [4] [9]
 
 The Render screen supplied earlier showed `netthouse-api` on `main` at `ade65d6`; its listed variables included legacy `X402_NETWORK`, `X402_PRIVATE_KEY` and `X402_SELLER_ADDRESS`, but not `X402_V2_PRODUCTION_ENABLED`. Render has not been changed and Production remains off.

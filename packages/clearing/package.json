@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@netthouse/db": "workspace:*",
-    "drizzle-orm": "^0.40.0"
+    "drizzle-orm": "^0.45.2"
   },
   "devDependencies": {
     "typescript": "^5.0.0",

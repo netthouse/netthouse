@@ -4,6 +4,8 @@
 
 ## Состояние PR и Production
 
+> Этот раздел отражает состояние на 9 декабря. Результаты локальной подготовки на 10 декабря, включая обновление зависимостей и новые проверки, приведены в [актуальном отчёте](x402-fee-split-production-readiness-2026-12-10.md).
+
 PR #19 открыт из `work/x402-fee-split-main-ready-569568c` в `main`. Текущий head — `d3d1d1e9e6995d184802ce4e44844577706400fc`, base — `ade65d69a27da1f7ca5580e900638612230cb758`; PR mergeable и не слит. Список formal reviews пуст. PR description пока показывает устаревшие тестовые числа: 311 API tests, 27 Foundry tests и Anvil E2E как skipped. [1] [11]
 
 На ранее предоставленном экране Render API `netthouse-api` был на ветке `main`, commit `ade65d6`. В списке были старые переменные `X402_NETWORK`, `X402_PRIVATE_KEY` и `X402_SELLER_ADDRESS`; `X402_V2_PRODUCTION_ENABLED` не отображался. Render не менялся. Production flag не включался.

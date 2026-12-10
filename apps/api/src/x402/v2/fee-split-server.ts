@@ -134,7 +134,14 @@ async function reusableQuoteForPayment(
 ): Promise<FeeQuoteEnvelope | undefined> {
   const payload = paymentPayloadForChallengeContext(context);
   const accepted = payload?.accepted;
-  if (!accepted ||
+  if (
+      !accepted ||
+      typeof accepted.scheme !== "string" ||
+      typeof accepted.network !== "string" ||
+      typeof accepted.amount !== "string" ||
+      typeof accepted.asset !== "string" ||
+      typeof accepted.payTo !== "string" ||
+      !Number.isSafeInteger(accepted.maxTimeoutSeconds) ||
       accepted.scheme !== requirement.scheme ||
       accepted.network !== requirement.network ||
       accepted.amount !== requirement.amount ||

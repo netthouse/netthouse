@@ -118,6 +118,7 @@ export interface FeeSplitV2FastifyOptions {
   facilitatorHandler: SchemeNetworkFacilitator;
   resource: FeeSplitV2ResourceRoute;
   facilitatorPrefix?: string;
+  /** Per-process best-effort only; Production replicas need a shared edge or Redis limiter. */
   settleFailureRateLimit?: FeeSplitSettleFailureRateLimit;
 }
 
@@ -187,7 +188,9 @@ export async function registerFeeSplitV2Routes(
   );
 
   const facilitatorPrefix = options.facilitatorPrefix ?? FEE_SPLIT_FACILITATOR_PREFIX;
-  const settleFailureLimiter = createSettleFailureLimiter(options.settleFailureRateLimit);
+  const settleFailureLimiter = options.settleFailureRateLimit
+    ? createSettleFailureLimiter(options.settleFailureRateLimit)
+    : undefined;
   app.get(`${facilitatorPrefix}/supported`, async () => facilitator.getSupported());
   app.post(`${facilitatorPrefix}/verify`, async (request, reply) => {
     const input = parseFacilitatorRequest(request.body);
@@ -195,8 +198,8 @@ export async function registerFeeSplitV2Routes(
     return facilitator.verify(input.paymentPayload, input.paymentRequirements);
   });
   app.post(`${facilitatorPrefix}/settle`, async (request, reply) => {
-    const attempt = settleFailureLimiter.acquire(request.ip || request.socket.remoteAddress || "unknown");
-    if (!attempt) {
+    const attempt = settleFailureLimiter?.acquire(request.ip || request.socket.remoteAddress || "unknown");
+    if (settleFailureLimiter && !attempt) {
       return reply
         .header("Retry-After", String(Math.ceil(settleFailureLimiter.windowMs / 1_000)))
         .code(429)
@@ -211,7 +214,7 @@ export async function registerFeeSplitV2Routes(
       succeeded = result.success === true;
       return result;
     } finally {
-      attempt.complete(succeeded);
+      attempt?.complete(succeeded);
     }
   });
 
