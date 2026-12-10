@@ -95,3 +95,5 @@ export class X402Client {
 export function createX402Client(config: X402ClientConfig): X402Client {
   return new X402Client(config);
 }
+
+export * from "./x402-v2.js";
