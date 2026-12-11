@@ -20,6 +20,7 @@ export function createCoinbaseMarketDataResourceRoute(
   const provider = options.provider ?? createCoinbaseMarketDataProvider(options.providerOptions);
   return {
     path: COINBASE_MARKET_DATA_RESOURCE_PATH,
+    resourceUrl: "https://api.netthouse.com/x402/v2/market-data",
     price: options.price,
     description: "Fresh indicative BTC/USD and ETH/USD spot prices from Coinbase Data API",
     mimeType: "application/json",

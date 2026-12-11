@@ -125,7 +125,7 @@ async function makeClientPayload(paymentRequiredHeader: string) {
 }
 
 describe("local x402 v2 Fastify bridge", () => {
-  it("runs a resource data preflight before payment middleware and serves its captured snapshot", async () => {
+  it("runs preflight before payment, pins the canonical challenge URL, and serves its captured snapshot", async () => {
     const adapter: FeeSplitSettlementAdapter = {
       simulate: vi.fn().mockResolvedValue(undefined),
       settle: vi.fn(async (call): Promise<SettleResponse> => ({
@@ -179,13 +179,21 @@ describe("local x402 v2 Fastify bridge", () => {
         };
       }),
     });
+    const marketDataResource = createCoinbaseMarketDataResourceRoute({ price: "$0.05 USDC", provider: marketDataProvider });
+    const originalPreflight = marketDataResource.preflight;
+    if (!originalPreflight) throw new Error("Market-data resource preflight is required");
+    let observedRequestOrigin: { host: string; protocol: string } | undefined;
+    marketDataResource.preflight = async (request) => {
+      observedRequestOrigin = { host: request.host, protocol: request.protocol };
+      return originalPreflight(request);
+    };
     await registerFeeSplitV2Routes(app, {
       network: NETWORK,
       asset: ASSET,
       splitter: SPLITTER,
       serverHandler,
       facilitatorHandler,
-      resource: createCoinbaseMarketDataResourceRoute({ price: "$0.05 USDC", provider: marketDataProvider }),
+      resource: marketDataResource,
     });
     await app.ready();
     try {
@@ -195,9 +203,32 @@ describe("local x402 v2 Fastify bridge", () => {
       expect(unavailable.headers["payment-required"]).toBeUndefined();
 
       upstreamAvailable = true;
-      const challenge = await app.inject({ method: "GET", url: path });
+      const challenge = await app.inject({
+        method: "GET",
+        url: path,
+        headers: {
+          host: "attacker.invalid",
+          "x-forwarded-host": "spoofed.example",
+          "x-forwarded-proto": "https",
+        },
+      });
       expect(challenge.statusCode).toBe(402);
       expect(challenge.headers["payment-required"]).toBeDefined();
+      const paymentRequired = decodePaymentRequiredHeader(String(challenge.headers["payment-required"]));
+      expect(paymentRequired.resource.url).toBe("https://api.netthouse.com/x402/v2/market-data");
+      expect(observedRequestOrigin).toEqual({ host: "attacker.invalid", protocol: "http" });
+      const challengeWithQuery = await app.inject({
+        method: "GET",
+        url: `${path}?source=client`,
+        headers: {
+          host: "attacker.invalid",
+          "x-forwarded-host": "spoofed.example",
+          "x-forwarded-proto": "https",
+        },
+      });
+      expect(challengeWithQuery.statusCode).toBe(402);
+      expect(decodePaymentRequiredHeader(String(challengeWithQuery.headers["payment-required"])).resource.url)
+        .toBe("https://api.netthouse.com/x402/v2/market-data");
       const { httpClient, payload } = await makeClientPayload(String(challenge.headers["payment-required"]));
       const paid = await app.inject({
         method: "GET",

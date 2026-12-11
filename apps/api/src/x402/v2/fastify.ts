@@ -47,6 +47,8 @@ export interface FeeSplitV2ResourceRoute {
   description: string;
   mimeType?: string;
   serviceName?: string;
+  /** Canonical absolute HTTPS URL advertised in payment challenges, independent of request headers. */
+  resourceUrl?: string;
   maxTimeoutSeconds?: number;
   /** Runs in an onRequest hook registered before x402's challenge/settlement hook. */
   preflight?: (request: FastifyRequest) => Promise<unknown>;
@@ -122,6 +124,20 @@ export interface FeeSplitV2FastifyOptions {
   settleFailureRateLimit?: FeeSplitSettleFailureRateLimit;
 }
 
+function parseCanonicalResourceUrl(value: string, path: string): string {
+  let resourceUrl: URL;
+  try {
+    resourceUrl = new URL(value);
+  } catch {
+    throw new TypeError("Fee-split resource resourceUrl must be a valid absolute HTTPS URL");
+  }
+  if (resourceUrl.protocol !== "https:" || resourceUrl.username || resourceUrl.password ||
+      resourceUrl.pathname !== path || resourceUrl.search || resourceUrl.hash) {
+    throw new TypeError("Fee-split resource resourceUrl must be an HTTPS URL for the configured path without credentials, query, or fragment");
+  }
+  return resourceUrl.href;
+}
+
 export async function registerFeeSplitV2Routes(
   app: FastifyInstance,
   options: FeeSplitV2FastifyOptions,
@@ -137,13 +153,17 @@ export async function registerFeeSplitV2Routes(
     throw new TypeError("Fee-split handlers must use the exact scheme");
   }
 
+  const resourceUrl = options.resource.resourceUrl === undefined
+    ? undefined
+    : parseCanonicalResourceUrl(options.resource.resourceUrl, options.resource.path);
+  const preflight = options.resource.preflight;
   const preparedDataByRequest = new WeakMap<FastifyRequest, unknown>();
-  if (options.resource.preflight) {
+  if (preflight) {
     app.addHook("onRequest", async (request, reply) => {
       const path = request.url.split("?", 1)[0];
       if (request.method !== "GET" || path !== options.resource.path) return;
       try {
-        const preparedData = await options.resource.preflight!(request);
+        const preparedData = await preflight(request);
         preparedDataByRequest.set(request, preparedData);
       } catch {
         request.log.warn({ routePath: options.resource.path }, "x402 resource preflight unavailable; refusing payment challenge");
@@ -173,6 +193,7 @@ export async function registerFeeSplitV2Routes(
         price: options.resource.price,
         maxTimeoutSeconds: options.resource.maxTimeoutSeconds ?? 60,
       },
+      ...(resourceUrl ? { resource: resourceUrl } : {}),
       description: options.resource.description,
       mimeType: options.resource.mimeType ?? "application/json",
       ...(options.resource.serviceName ? { serviceName: options.resource.serviceName } : {}),
