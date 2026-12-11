@@ -124,6 +124,7 @@ interface ViemPublicPort {
 }
 
 interface ViemWalletPort {
+  account?: { address: Address; type: "local" | "json-rpc" };
   prepareTransactionRequest(request: unknown): Promise<unknown>;
   signTransaction(request: unknown): Promise<Hex>;
   sendRawTransaction(args: { serializedTransaction: Hex }): Promise<Hex>;
@@ -240,7 +241,15 @@ export function createViemFeeSplitChainClient(
         !to || !sameAddress(to, clients.splitterAddress) || !data || !gas || !type || value !== 0n) {
         throw new Error("Viem did not prepare a complete fee-split transaction");
       }
-      const serializedTransaction = await walletClient.signTransaction(request);
+      const relayerAccount = walletClient.account;
+      if (!relayerAccount || relayerAccount.type !== "local" ||
+        !sameAddress(relayerAccount.address, clients.relayerAddress)) {
+        throw new Error("Viem wallet client is not configured with the local relayer account");
+      }
+      const serializedTransaction = await walletClient.signTransaction({
+        ...request,
+        account: relayerAccount,
+      });
       const feePerGas = type === "eip1559" ? request.maxFeePerGas : request.gasPrice;
       const baseFeeReserve = chainId === 8453
         ? await estimateBaseFeeReserve({

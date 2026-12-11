@@ -657,7 +657,7 @@ describe("ViemFeeSplitSettlementAdapter", () => {
         getBlockNumber,
         getBlock,
       },
-      walletClient: { prepareTransactionRequest, signTransaction, sendRawTransaction },
+      walletClient: { account: BUYER_ACCOUNT, prepareTransactionRequest, signTransaction, sendRawTransaction },
       relayerAddress: BUYER_ACCOUNT.address,
       splitterAddress: SPLITTER,
     });
@@ -680,7 +680,10 @@ describe("ViemFeeSplitSettlementAdapter", () => {
       data: expectedData,
       value: 0n,
     });
-    expect(signTransaction).toHaveBeenCalledWith(preparedRequest);
+    expect(signTransaction).toHaveBeenCalledWith({
+      ...preparedRequest,
+      account: BUYER_ACCOUNT,
+    });
     expect(prepared.plan).toMatchObject({
       chainId: Number(call.quote.chainId),
       nonce: 7,
@@ -699,6 +702,38 @@ describe("ViemFeeSplitSettlementAdapter", () => {
     expect(getBlockNumber).toHaveBeenCalledExactlyOnceWith({ cacheTime: 0 });
     expect(getBlock).toHaveBeenCalledWith({ blockNumber: 123n });
     expect(getBlock).toHaveBeenCalledWith({ blockTag: "finalized" });
+  });
+
+  it("refuses to sign through a JSON-RPC account instead of the configured local relayer", async () => {
+    const preparedRequest = {
+      chainId: 8453,
+      nonce: 7,
+      to: SPLITTER,
+      data: "0xabcd" as Hex,
+      value: 0n,
+      gas: 500_000n,
+      type: "eip1559",
+      maxFeePerGas: 1_000_000_000n,
+      maxPriorityFeePerGas: 100_000_000n,
+    };
+    const prepareTransactionRequest = vi.fn().mockResolvedValue(preparedRequest);
+    const signTransaction = vi.fn();
+    const chain = createViemFeeSplitChainClient({
+      publicClient: {},
+      walletClient: {
+        account: { address: BUYER_ACCOUNT.address, type: "json-rpc" },
+        prepareTransactionRequest,
+        signTransaction,
+      },
+      relayerAddress: BUYER_ACCOUNT.address,
+      splitterAddress: SPLITTER,
+    });
+
+    await expect(chain.prepare({ to: SPLITTER })).rejects.toThrow(
+      "Viem wallet client is not configured with the local relayer account",
+    );
+    expect(prepareTransactionRequest).toHaveBeenCalledOnce();
+    expect(signTransaction).not.toHaveBeenCalled();
   });
 
   it("contains the immutable splitter ABI event layout expected by the contract", () => {
