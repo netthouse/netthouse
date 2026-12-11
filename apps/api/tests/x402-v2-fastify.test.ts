@@ -42,6 +42,7 @@ async function makeApp(
   adapterOverride?: FeeSplitSettlementAdapter,
   settleFailureRateLimit?: { maxFailures: number; windowMs: number },
   facilitatorNowSeconds = NOW,
+  serverNowSeconds: () => number = () => NOW,
 ) {
   const adapter: FeeSplitSettlementAdapter = adapterOverride ?? {
     simulate: vi.fn().mockResolvedValue(undefined),
@@ -60,7 +61,7 @@ async function makeApp(
     splitter: SPLITTER,
     assetDomainName: "USD Coin",
     quoteSigner: QUOTE_ACCOUNT,
-    nowSeconds: () => NOW,
+    nowSeconds: serverNowSeconds,
     resolvePolicy: () => ({
       seller: SELLER_ACCOUNT.address,
       feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
@@ -483,10 +484,12 @@ describe("local x402 v2 Fastify bridge", () => {
         amount: "50000",
       })),
     };
-    const { app } = await makeApp(adapter, undefined, NOW + 3_600);
+    let serverNow = NOW;
+    const { app } = await makeApp(adapter, undefined, NOW + 3_600, () => serverNow);
     try {
       const challenge = await app.inject({ method: "GET", url: LOCAL_FEE_SPLIT_RESOURCE_PATH });
       const { httpClient, payload } = await makeClientPayload(String(challenge.headers["payment-required"]));
+      serverNow = NOW + 3_600;
       const response = await app.inject({
         method: "GET",
         url: LOCAL_FEE_SPLIT_RESOURCE_PATH,

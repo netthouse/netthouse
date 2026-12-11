@@ -130,7 +130,6 @@ async function reusableQuoteForPayment(
   resourceUrl: string,
   policy: FeeSplitPolicy,
   options: FeeSplitServerOptions,
-  now: number,
 ): Promise<FeeQuoteEnvelope | undefined> {
   const payload = paymentPayloadForChallengeContext(context);
   const accepted = payload?.accepted;
@@ -168,11 +167,12 @@ async function reusableQuoteForPayment(
     quote.splitter.toLowerCase() !== options.splitter.toLowerCase() ||
     quote.resourceHash.toLowerCase() !== hashResourceUrl(resourceUrl).toLowerCase() ||
     quote.policyHash.toLowerCase() !== hashPolicy(policy.policyId, policy.policyVersion).toLowerCase() ||
-    BigInt(quote.expiry) <= BigInt(now) ||
     !(await verifyFeeQuoteSignature(envelope, options.quoteSigner.address))
   ) {
     return undefined;
   }
+  // Preserve the exact signed quote, even if expired, only so the facilitator can
+  // recover a matching durable settlement; it cannot authorize a fresh settlement.
   return envelope;
 }
 
@@ -253,7 +253,6 @@ export function createFeeSplitServerHandler(
           context.resourceInfo.url,
           policy,
           options,
-          now,
         );
         if (reusableEnvelope) {
           return {
