@@ -381,6 +381,10 @@ export interface NetthouseX402V2ClientOptions extends Omit<FeeSplitClientOptions
   privateKey: `0x${string}`;
   fetch?: typeof fetch;
   maxAmountPerPayment?: string;
+  /** Maximum time to retry the identical signed payment after a durable settlement is pending. */
+  maxSettlementWaitMs?: number;
+  /** Initial retry delay; the client backs off up to 30 seconds between retries. */
+  settlementRetryIntervalMs?: number;
 }
 
 export interface NetthouseX402V2FetchResult {
@@ -398,11 +402,23 @@ export class NetthouseX402V2Client {
   readonly address: Address;
   private readonly httpClient: x402HTTPClient;
   private readonly fetchImpl: typeof fetch;
+  private readonly maxSettlementWaitMs: number;
+  private readonly settlementRetryIntervalMs: number;
 
   constructor(options: NetthouseX402V2ClientOptions) {
     const account = privateKeyToAccount(options.privateKey);
     this.address = account.address;
     this.fetchImpl = options.fetch ?? fetch;
+    this.maxSettlementWaitMs = options.maxSettlementWaitMs ?? 60 * 60 * 1_000;
+    this.settlementRetryIntervalMs = options.settlementRetryIntervalMs ?? 2_000;
+    if (!Number.isSafeInteger(this.maxSettlementWaitMs) || this.maxSettlementWaitMs < 0 ||
+      this.maxSettlementWaitMs > 60 * 60 * 1_000) {
+      throw new TypeError("Invalid x402 settlement recovery timeout");
+    }
+    if (!Number.isSafeInteger(this.settlementRetryIntervalMs) || this.settlementRetryIntervalMs < 1 ||
+      this.settlementRetryIntervalMs > 60_000) {
+      throw new TypeError("Invalid x402 settlement retry interval");
+    }
 
     const handler = createFeeSplitClientHandler({ ...options, account });
     const maxAmountPerPayment = options.maxAmountPerPayment ?? "1000000";
@@ -451,10 +467,32 @@ export class NetthouseX402V2Client {
     const headers = new Headers(originalRequest.headers);
     for (const [name, value] of Object.entries(paymentHeaders)) headers.set(name, value);
 
-    const paidRequest = new Request(originalRequest.clone(), { headers, redirect: "manual" });
-    const response = await this.fetchImpl(paidRequest);
-    const settlementHeader = response.headers.get("PAYMENT-RESPONSE");
-    const settlement = settlementHeader ? decodePaymentResponseHeader(settlementHeader) : undefined;
+    const makePaidRequest = () => new Request(originalRequest.clone(), { headers, redirect: "manual" });
+    let response = await this.fetchImpl(makePaidRequest());
+    let settlementHeader = response.headers.get("PAYMENT-RESPONSE");
+    let settlement = settlementHeader ? decodePaymentResponseHeader(settlementHeader) : undefined;
+
+    // Retry only a durable pending settlement with the exact same signed header. Never fetch
+    // a fresh challenge or create another authorization while recovering a payment.
+    if (this.maxSettlementWaitMs > 0 && response.status === 402 &&
+      settlement?.success === false && settlement.errorReason === "settlement_pending" &&
+      typeof settlement.transaction === "string" && /^0x[a-f0-9]{64}$/i.test(settlement.transaction)) {
+      const deadline = Date.now() + this.maxSettlementWaitMs;
+      let delayMs = this.settlementRetryIntervalMs;
+      while (Date.now() < deadline) {
+        await new Promise<void>((resolve) => setTimeout(resolve, Math.min(delayMs, Math.max(0, deadline - Date.now()))));
+        if (Date.now() >= deadline) break;
+        response = await this.fetchImpl(makePaidRequest());
+        settlementHeader = response.headers.get("PAYMENT-RESPONSE");
+        settlement = settlementHeader ? decodePaymentResponseHeader(settlementHeader) : undefined;
+        if (response.status !== 402 || settlement?.success !== false ||
+          settlement.errorReason !== "settlement_pending" ||
+          typeof settlement.transaction !== "string" || !/^0x[a-f0-9]{64}$/i.test(settlement.transaction)) {
+          break;
+        }
+        delayMs = Math.min(delayMs * 2, 30_000);
+      }
+    }
 
     return {
       response,

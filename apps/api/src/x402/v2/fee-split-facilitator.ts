@@ -41,6 +41,8 @@ export interface FeeSplitCall {
 export interface FeeSplitSettlementAdapter {
   simulate(call: FeeSplitCall): Promise<void>;
   settle(call: FeeSplitCall): Promise<SettleResponse>;
+  /** Recover the exact payment only when a durable settlement record already exists. */
+  recover?(call: FeeSplitCall): Promise<SettleResponse | undefined>;
 }
 
 export interface FeeSplitFacilitatorOptions {
@@ -88,7 +90,7 @@ export function createFeeSplitFacilitatorHandler(
   async function validate(
     paymentPayload: PaymentPayload,
     requirements: PaymentRequirements,
-  ): Promise<{ call: FeeSplitCall; payer: Address } | VerifyResponse> {
+  ): Promise<{ call: FeeSplitCall; payer: Address; expired: boolean } | VerifyResponse> {
     if (
       paymentPayload.x402Version !== 2 ||
       requirements.scheme !== "exact" ||
@@ -123,6 +125,8 @@ export function createFeeSplitFacilitatorHandler(
       return invalidResponse("invalid_resource_url");
     }
 
+    const quoteExpired = BigInt(quote.expiry) <= BigInt(now);
+    const authorizationExpired = BigInt(authorization.validBefore) <= BigInt(now);
     if (
       !sameAddress(envelope.quoteSigner, options.quoteSigner) ||
       !(await verifyFeeQuoteSignature(envelope, options.quoteSigner)) ||
@@ -135,13 +139,11 @@ export function createFeeSplitFacilitatorHandler(
       quote.feeBps > MAX_FEE_BPS ||
       quote.resourceHash.toLowerCase() !== resourceHash.toLowerCase() ||
       envelope.quoteId.toLowerCase() !== hashFeeQuote(quote).toLowerCase() ||
-      BigInt(quote.expiry) <= BigInt(now) ||
       !sameAddress(authorization.to, options.splitter) ||
       authorization.value !== requirements.amount ||
       authorization.nonce.toLowerCase() !== envelope.quoteId.toLowerCase() ||
       BigInt(authorization.validBefore) <= BigInt(authorization.validAfter) ||
       BigInt(authorization.validAfter) >= BigInt(now) ||
-      BigInt(authorization.validBefore) <= BigInt(now) ||
       BigInt(authorization.validBefore) > BigInt(quote.expiry)
     ) {
       return invalidResponse("fee_quote_or_authorization_mismatch");
@@ -177,6 +179,7 @@ export function createFeeSplitFacilitatorHandler(
 
     return {
       payer: authorization.from as Address,
+      expired: quoteExpired || authorizationExpired,
       call: {
         network: options.network,
         quote,
@@ -205,6 +208,15 @@ export function createFeeSplitFacilitatorHandler(
     ): Promise<VerifyResponse> {
       const result = await validate(payload, requirements);
       if ("isValid" in result) return result;
+      if (result.expired) {
+        try {
+          const recovered = await options.adapter.recover?.(result.call);
+          if (recovered) return { isValid: true, payer: result.payer };
+        } catch {
+          // Expired authorization is never newly simulated; only a durable prior settlement may recover.
+        }
+        return invalidResponse("fee_quote_or_authorization_mismatch");
+      }
       try {
         await options.adapter.simulate(result.call);
       } catch (error) {
@@ -231,6 +243,25 @@ export function createFeeSplitFacilitatorHandler(
         };
       }
       try {
+        if (result.expired) {
+          const recovered = await options.adapter.recover?.(result.call);
+          if (recovered) {
+            return {
+              ...recovered,
+              payer: recovered.payer ?? result.payer,
+              network: recovered.network ?? options.network,
+              amount: recovered.amount ?? requirements.amount,
+            };
+          }
+          return {
+            success: false,
+            errorReason: "fee_quote_or_authorization_mismatch",
+            errorMessage: "Payment is invalid",
+            transaction: "",
+            network: options.network,
+            payer: result.payer,
+          };
+        }
         // The adapter must check/reconcile a previously submitted tx before simulation;
         // once mined, the buyer authorization is consumed and a fresh simulation reverts.
         const settled = await options.adapter.settle(result.call);

@@ -41,6 +41,7 @@ const TX_HASH = `0x${"c".repeat(64)}`;
 async function makeApp(
   adapterOverride?: FeeSplitSettlementAdapter,
   settleFailureRateLimit?: { maxFailures: number; windowMs: number },
+  facilitatorNowSeconds = NOW,
 ) {
   const adapter: FeeSplitSettlementAdapter = adapterOverride ?? {
     simulate: vi.fn().mockResolvedValue(undefined),
@@ -77,7 +78,7 @@ async function makeApp(
     quoteSigner: QUOTE_ACCOUNT.address,
     relayerAddress: RELAYER_ACCOUNT.address,
     adapter,
-    nowSeconds: () => NOW,
+    nowSeconds: () => facilitatorNowSeconds,
   });
 
   const app = Fastify();
@@ -465,6 +466,42 @@ describe("local x402 v2 Fastify bridge", () => {
       });
       expect(adapter.simulate).toHaveBeenCalled();
       expect(adapter.settle).toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("recovers an expired exact payment from its durable settlement without simulating or settling again", async () => {
+    const adapter: FeeSplitSettlementAdapter = {
+      simulate: vi.fn(),
+      settle: vi.fn(),
+      recover: vi.fn(async (): Promise<SettleResponse> => ({
+        success: true,
+        transaction: TX_HASH,
+        network: NETWORK,
+        payer: BUYER_ACCOUNT.address,
+        amount: "50000",
+      })),
+    };
+    const { app } = await makeApp(adapter, undefined, NOW + 3_600);
+    try {
+      const challenge = await app.inject({ method: "GET", url: LOCAL_FEE_SPLIT_RESOURCE_PATH });
+      const { httpClient, payload } = await makeClientPayload(String(challenge.headers["payment-required"]));
+      const response = await app.inject({
+        method: "GET",
+        url: LOCAL_FEE_SPLIT_RESOURCE_PATH,
+        headers: httpClient.encodePaymentSignatureHeader(payload),
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["payment-response"]).toBeDefined();
+      expect(decodePaymentResponseHeader(String(response.headers["payment-response"]))).toMatchObject({
+        success: true,
+        transaction: TX_HASH,
+      });
+      expect(adapter.recover).toHaveBeenCalledTimes(2);
+      expect(adapter.simulate).not.toHaveBeenCalled();
+      expect(adapter.settle).not.toHaveBeenCalled();
     } finally {
       await app.close();
     }
