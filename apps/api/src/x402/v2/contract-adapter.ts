@@ -391,7 +391,31 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
     if (existing?.requestHash === requestHash && existing.status === "reserved" && existing.transaction) {
       throw new FeeSplitSettlementStateInconsistentError();
     }
+    if (existing?.requestHash === requestHash && existing.transaction &&
+      ["prepared", "submitted", "confirmed", "failed", "unknown"].includes(existing.status)) {
+      // An exact persisted transaction is reconciled by settle(); re-simulating its consumed
+      // authorization would reject a safe idempotent retry after the original broadcast.
+      return;
+    }
     await this.chain.simulate(call);
+  }
+
+  async recover(call: FeeSplitCall): Promise<SettleResponse | undefined> {
+    const fingerprint = feeSplitFingerprint(call);
+    const requestHash = feeSplitRequestHash(call);
+    const existing = await this.settlementStore.get(fingerprint);
+    if (existing?.requestHash !== requestHash || !existing.transaction) return undefined;
+
+    if (existing.status === "confirmed") {
+      return this.revalidateCachedTerminal(call, existing, "confirmed");
+    }
+    if (existing.status === "failed") {
+      return this.revalidateCachedTerminal(call, existing, "failed");
+    }
+    if (existing.status === "reserved") {
+      return terminalFailure(call, existing.transaction, "settlement_state_inconsistent");
+    }
+    return pendingResponse(call, existing.transaction);
   }
 
   async settle(call: FeeSplitCall): Promise<SettleResponse> {

@@ -333,11 +333,15 @@ describe("ViemFeeSplitSettlementAdapter", () => {
     expect(await adapter.settle(call)).toMatchObject({ success: false, errorReason: "settlement_pending", transaction: TX_HASH });
     expect(store.snapshot()).toMatchObject([{ status: "submitted" }]);
     expect(chain.getFinalizedBlockNumber).toHaveBeenCalledOnce();
+    await adapter.simulate(call);
+    expect(chain.simulate).toHaveBeenCalledOnce();
 
     finalizedHead = 123n;
     expect(await adapter.settle(call)).toMatchObject({ success: true, transaction: TX_HASH });
     expect(chain.getFinalizedBlockNumber).toHaveBeenCalledTimes(2);
     expect(chain.broadcast).toHaveBeenCalledTimes(1);
+    expect(await adapter.recover(call)).toMatchObject({ success: true, transaction: TX_HASH });
+    expect(chain.broadcast).toHaveBeenCalledOnce();
   });
 
   it("revalidates a cached Base confirmation against its persisted receipt block and finalized head", async () => {
