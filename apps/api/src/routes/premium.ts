@@ -4,8 +4,13 @@ import {
   getLegacyX402DisabledResponse,
   isLegacyX402SettlementEnabled,
 } from "../lib/x402-settlement-guard.js";
+import {
+  getX402AssetAddress,
+  getX402Network,
+  getX402SellerAddress,
+} from "../lib/x402-config.js";
 
-const NETWORK = process.env.X402_NETWORK ?? "base-sepolia";
+const NETWORK = getX402Network();
 
 export default async function premiumRoutes(fastify: FastifyInstance) {
   // === Helper для создания платного роута ===
@@ -117,18 +122,17 @@ export default async function premiumRoutes(fastify: FastifyInstance) {
       return reply.status(503).send(getLegacyX402DisabledResponse(NETWORK));
     }
 
-    const SELLER_ADDRESS = process.env.X402_SELLER_ADDRESS as string;
-    const USDC_ADDRESS =
-      NETWORK === "base"
-        ? "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
-        : "0x036CbD53842c5426634e7929541eC2318f3dCF7e";
+    const sellerAddress = getX402SellerAddress(NETWORK);
+    if (!sellerAddress) {
+      return reply.status(503).send(getLegacyX402DisabledResponse(NETWORK));
+    }
 
     return {
       scheme: "exact",
       network: NETWORK,
-      payTo: SELLER_ADDRESS,
+      payTo: sellerAddress,
       amount: "100000",
-      asset: USDC_ADDRESS,
+      asset: getX402AssetAddress(NETWORK),
       description: "Premium data access",
     };
   });

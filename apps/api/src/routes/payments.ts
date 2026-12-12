@@ -10,10 +10,10 @@ import { writeX402Event } from "../lib/x402-events.js";
 import { createPublicClient, http, type Hex } from "viem";
 import { base, baseSepolia } from "viem/chains";
 
-const TOKEN_ADDRESSES: Record<string, string> = {
+const TOKEN_ADDRESSES = {
   base: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
   "base-sepolia": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-};
+} as const;
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
@@ -82,27 +82,18 @@ function csvCell(value: unknown): string {
 }
 
 function rpcConfig(network: string) {
-  const configuredNetwork = process.env.X402_NETWORK === "base" ? "base" : "base-sepolia";
   if (network === "base") {
-    const token = configuredNetwork === "base"
-      ? process.env.X402_USDC_ADDRESS ?? TOKEN_ADDRESSES.base
-      : TOKEN_ADDRESSES.base;
-    if (!token) return null;
     return {
       chain: base,
       url: process.env.BASE_RPC_URL ?? "https://mainnet.base.org",
-      token,
+      token: TOKEN_ADDRESSES.base,
     };
   }
   if (network === "base-sepolia") {
-    const token = configuredNetwork === "base-sepolia"
-      ? process.env.X402_USDC_ADDRESS ?? TOKEN_ADDRESSES["base-sepolia"]
-      : TOKEN_ADDRESSES["base-sepolia"];
-    if (!token) return null;
     return {
       chain: baseSepolia,
       url: process.env.BASE_SEPOLIA_RPC_URL ?? "https://sepolia.base.org",
-      token,
+      token: TOKEN_ADDRESSES["base-sepolia"],
     };
   }
   return null;

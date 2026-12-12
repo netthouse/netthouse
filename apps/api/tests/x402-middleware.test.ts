@@ -73,6 +73,23 @@ describe("x402Middleware", () => {
     expect(sentHeaders["X-PAYMENT-REQUIREMENTS"]).toBeDefined();
   });
 
+  it("fails closed on Base Sepolia until test settlement is explicitly enabled", async () => {
+    vi.stubEnv("X402_TESTNET_SETTLEMENT_ENABLED", "false");
+    try {
+      const { req, reply, result } = makeReqReply();
+      const paid = await x402Middleware(req, reply, {
+        amount: "100000",
+        description: "Disabled testnet guard",
+      });
+
+      expect(paid).toBe(false);
+      expect(result().statusCode).toBe(503);
+      expect(result().body.code).toBe("X402_TESTNET_SETTLEMENT_DISABLED");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("fails closed on Base mainnet before issuing a challenge or settling", async () => {
     vi.stubEnv("X402_NETWORK", "base");
     vi.resetModules();
@@ -111,5 +128,19 @@ describe("x402Middleware", () => {
     expect(reqs.payTo).toBe(
       "0x34798CCeF50aaa45194E5E20008711A5Fbfd182C"
     );
+  });
+
+  it("does not accept a generic token-address override", async () => {
+    vi.stubEnv("X402_USDC_ADDRESS", "0x1111111111111111111111111111111111111111");
+    try {
+      const { buildRequirements } = await import("../src/middleware/x402.js");
+      const reqs = buildRequirements("/premium/data", {
+        amount: "100000",
+        description: "Pinned USDC test",
+      });
+      expect(reqs.asset).toBe("0x036CbD53842c5426634e7929541eC2318f3dCF7e");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

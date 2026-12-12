@@ -21,24 +21,17 @@ import {
   type X402EventInput,
 } from "../lib/x402-events.js";
 import { getEffectiveSubscriptionTier } from "../lib/subscription-entitlement.js";
+import {
+  getX402AssetAddress,
+  getX402Network,
+  getX402SellerAddress,
+} from "../lib/x402-config.js";
 
-const USDC_ADDRESSES: Record<string, string> = {
-  "base-sepolia": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
-  base: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-};
-const SUPPORTED_NETWORKS = ["base-sepolia", "base"] as const;
-type SupportedNetwork = (typeof SUPPORTED_NETWORKS)[number];
-const rawNetwork = process.env.X402_NETWORK ?? "base-sepolia";
-const NETWORK: SupportedNetwork = (SUPPORTED_NETWORKS as readonly string[]).includes(rawNetwork)
-  ? (rawNetwork as SupportedNetwork)
-  : "base-sepolia";
-const SELLER_ADDRESS = process.env.X402_SELLER_ADDRESS as string;
-const USDC_ADDRESS = process.env.X402_USDC_ADDRESS ?? USDC_ADDRESSES[NETWORK] ?? "";
+const NETWORK = getX402Network();
+const SELLER_ADDRESS = getX402SellerAddress(NETWORK) ?? "";
+const USDC_ADDRESS = getX402AssetAddress(NETWORK);
 const ATTEMPT_HEADER = "x-netthouse-attempt-id";
 const ATTEMPT_TTL_MS = 10 * 60 * 1000;
-
-if (!USDC_ADDRESS) throw new Error(`USDC address not found for network "${NETWORK}"`);
-if (!SELLER_ADDRESS) throw new Error("X402_SELLER_ADDRESS must be set in .env");
 
 export interface X402Config {
   amount: string;
@@ -60,6 +53,10 @@ export interface X402PaymentContext {
 }
 
 export function buildRequirements(resource: string, config: X402Config): PaymentRequirements {
+  if (!/^0x[a-f0-9]{40}$/i.test(SELLER_ADDRESS)) {
+    throw new Error("Seller address is unavailable for the configured x402 network");
+  }
+
   return {
     scheme: "exact",
     network: NETWORK,
