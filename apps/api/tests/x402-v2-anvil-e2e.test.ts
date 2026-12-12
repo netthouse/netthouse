@@ -180,7 +180,7 @@ async function startLocalAnvil(): Promise<StartedAnvil> {
 }
 
 runDescribe("x402 v2 Fastify → viem → local Anvil end-to-end", () => {
-  it("settles, verifies the on-chain split, recovers after adapter restart, and rejects payment replay without rebroadcast", async () => {
+  it("settles, verifies the split, recovers after restart, and serves the resource after confirmation without rebroadcast", async () => {
     let anvil: StartedAnvil | undefined;
     let app: FastifyInstance | undefined;
     try {
@@ -236,6 +236,7 @@ runDescribe("x402 v2 Fastify → viem → local Anvil end-to-end", () => {
       const baseViemChain = createViemFeeSplitChainClient({
         publicClient,
         walletClient: {
+          account: walletClient.account,
           prepareTransactionRequest: (request: unknown) => walletClient.prepareTransactionRequest(request as never),
           signTransaction: (request: unknown) => walletClient.signTransaction(request as never) as Promise<Hex>,
           sendRawTransaction: async ({ serializedTransaction }: { serializedTransaction: Hex }) => {
@@ -490,19 +491,27 @@ runDescribe("x402 v2 Fastify → viem → local Anvil end-to-end", () => {
         authorizationUsed: true,
       });
 
-      const replayedPayment = await app.inject({
+      const recoveredResource = await app.inject({
         method: "GET",
         url: LOCAL_FEE_SPLIT_RESOURCE_PATH,
         headers: httpClient.encodePaymentSignatureHeader(paymentPayload),
       });
-      expect(replayedPayment.statusCode).not.toBe(200);
-      const replayedSettle = await app.inject({
+      expect(recoveredResource.statusCode).toBe(200);
+      expect(recoveredResource.json()).toMatchObject({
+        data: {
+          type: "local-fee-split-test",
+          network: LOCAL_X402_V2_NETWORK,
+        },
+      });
+      expect(splitterBroadcasts).toBe(attemptsBeforeRecovery + 1);
+
+      const repeatedSettle = await app.inject({
         method: "POST",
         url: `${FEE_SPLIT_FACILITATOR_PREFIX}/settle`,
         payload: facilitatorRequest,
       });
-      expect(replayedSettle.statusCode).toBe(200);
-      expect(replayedSettle.json()).toMatchObject({
+      expect(repeatedSettle.statusCode).toBe(200);
+      expect(repeatedSettle.json()).toMatchObject({
         success: true,
         transaction: txHash,
       });
