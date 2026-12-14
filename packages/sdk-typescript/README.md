@@ -2,11 +2,11 @@
 
 > Pay for HTTP resources with USDC — in one line of code.
 
-TypeScript client for the [x402 payment protocol](https://www.x402.org). Handles the full payment loop automatically: discover paid resources → get HTTP 402 → sign an EIP-3009 authorization → retry with `X-PAYMENT` → consume.
+TypeScript clients for the [x402 payment protocol](https://www.x402.org). The legacy `createX402Client` handles Base Sepolia x402 resources. Netthouse's Base Mainnet fee-split endpoint uses the dedicated `@netthouse/sdk/x402-v2` client below.
 
 No accounts. No API keys. No invoices. Just a wallet and a fetch.
 
-> **Network status:** Netthouse's legacy hosted x402 path allows Base Sepolia only when the API is configured with `X402_NETWORK=base-sepolia`. Base mainnet settlement is temporarily disabled until spend limits and an emergency stop are enforced. The SDK itself can still be used with compatible third-party x402 servers.
+> **Network status:** `createX402Client` is the legacy Base Sepolia path. For Netthouse's Base Mainnet fee-split market-data endpoint, use `createNetthouseX402V2Client` from `@netthouse/sdk/x402-v2`.
 
 ## Install
 
@@ -33,6 +33,46 @@ if (response.ok) {
   console.log(data);         // the paid resource
   console.log("paid:", paid); // true
 }
+```
+
+## Base Mainnet fee-split x402 v2
+
+Use this client for `https://api.netthouse.com/x402/v2/market-data`. If settlement is still pending, the SDK retries with the exact same signed `PAYMENT-SIGNATURE` header. It does not create a second authorization. The default recovery window is one hour.
+
+```typescript
+import { createNetthouseX402V2Client } from "@netthouse/sdk/x402-v2";
+import type { Address } from "viem";
+
+const client = createNetthouseX402V2Client({
+  privateKey: process.env.NETTHOUSE_PAYER_PRIVATE_KEY as `0x${string}`,
+  network: "eip155:8453",
+  asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+  splitter: "0xBC64Bc37834a152780D6072DcBcd50668B567f2a",
+  feeRecipient: "0xD4Df4b9106D6f61555ecDC757afA83dc099A4Eaa",
+  assetDomainName: "USD Coin",
+  quoteSigner: process.env.NETTHOUSE_X402_V2_QUOTE_SIGNER_ADDRESS as Address,
+  maxAmountPerPayment: "50000", // 0.05 USDC, in atomic units
+  maxSettlementWaitMs: 60 * 60 * 1_000,
+});
+
+const result = await client.fetch("https://api.netthouse.com/x402/v2/market-data");
+if (result.paid && result.response.ok) {
+  const data = await result.response.json();
+  console.log(data);
+} else if (result.settlement?.errorReason === "settlement_pending") {
+  console.error("Settlement still pending:", result.settlement.transaction);
+} else {
+  throw new Error(`Payment not confirmed: ${result.settlement?.errorReason ?? result.response.status}`);
+}
+```
+
+If the recovery window expires with `settlement_pending`, keep the returned transaction hash and do not call `client.fetch` again. Resume with the exact header returned as `result.paymentHeader`:
+
+```typescript
+if (!result.paymentHeader) throw new Error("The original signed payment header is unavailable");
+const recovery = await fetch("https://api.netthouse.com/x402/v2/market-data", {
+  headers: { "PAYMENT-SIGNATURE": result.paymentHeader },
+});
 ```
 
 ## Discover paid resources

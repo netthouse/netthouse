@@ -233,6 +233,7 @@ if (productionX402V2) {
     productionX402V2.confirmationsRequired,
     productionX402V2.finalityTimeoutMs,
     true,
+    5_000,
   );
   const { startFeeSplitReconciliationWorker } = await import("./x402/v2/reconciliation-worker.js");
   const reconciliationWorker = startFeeSplitReconciliationWorker({

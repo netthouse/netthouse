@@ -18,7 +18,7 @@ import {
   matchesFeeSplitTransactionPlan,
   type FeeSplitSenderNonceLookupOutcome,
 } from "./sender-nonce-lookup.js";
-import { verifyFeeSplitReceiptFinality } from "./receipt-finality.js";
+import { waitForFeeSplitReceiptFinality } from "./receipt-finality.js";
 import { estimateBaseFeeReserve, readBaseActualFeeBreakdown } from "./base-fee-oracle.js";
 
 export { InMemoryFeeSplitSettlementStore } from "./settlement-store.js";
@@ -371,6 +371,7 @@ function hasExpectedPaymentSplit(logs: readonly Log[], call: FeeSplitCall, split
 
 export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter {
   private readonly inFlight = new Map<string, Promise<SettleResponse>>();
+  private readonly recoveryInFlight = new Map<string, Promise<SettleResponse | undefined>>();
 
   constructor(
     private readonly chain: FeeSplitChainClient,
@@ -381,6 +382,7 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
     private readonly confirmationsRequired = 1,
     private readonly finalityTimeoutMs = receiptTimeoutMs,
     private readonly requireBaseFinalizedBlock = false,
+    private readonly inlineFinalityWaitMs = 0,
   ) {
     if (!Number.isSafeInteger(receiptTimeoutMs) || receiptTimeoutMs < 1) {
       throw new TypeError("Invalid splitter receipt timeout");
@@ -390,6 +392,9 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
     }
     if (!Number.isSafeInteger(finalityTimeoutMs) || finalityTimeoutMs < 1 || finalityTimeoutMs > 120_000) {
       throw new TypeError("Invalid splitter finality RPC timeout");
+    }
+    if (!Number.isSafeInteger(inlineFinalityWaitMs) || inlineFinalityWaitMs < 0 || inlineFinalityWaitMs > 10_000) {
+      throw new TypeError("Invalid inline finality polling timeout");
     }
   }
 
@@ -411,7 +416,23 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
 
   async recover(call: FeeSplitCall): Promise<SettleResponse | undefined> {
     const fingerprint = feeSplitFingerprint(call);
+    const current = this.inFlight.get(fingerprint);
+    if (current) return current;
+    const recovery = this.recoveryInFlight.get(fingerprint);
+    if (recovery) return recovery;
     const requestHash = feeSplitRequestHash(call);
+    const operation = this.recoverOnce(call, fingerprint, requestHash).finally(() => {
+      if (this.recoveryInFlight.get(fingerprint) === operation) this.recoveryInFlight.delete(fingerprint);
+    });
+    this.recoveryInFlight.set(fingerprint, operation);
+    return operation;
+  }
+
+  private async recoverOnce(
+    call: FeeSplitCall,
+    fingerprint: string,
+    requestHash: string,
+  ): Promise<SettleResponse | undefined> {
     const existing = await this.settlementStore.get(fingerprint);
     if (existing?.requestHash !== requestHash || !existing.transaction) return undefined;
 
@@ -424,11 +445,26 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
     if (existing.status === "reserved") {
       return terminalFailure(call, existing.transaction, "settlement_state_inconsistent");
     }
+    if (existing.status === "prepared" || existing.status === "submitted" || existing.status === "unknown") {
+      return this.reconcile(
+        call,
+        fingerprint,
+        requestHash,
+        existing.transaction,
+        existing,
+        existing.status === "prepared",
+      );
+    }
     return pendingResponse(call, existing.transaction);
   }
 
   async settle(call: FeeSplitCall): Promise<SettleResponse> {
     const key = feeSplitFingerprint(call);
+    const recovery = this.recoveryInFlight.get(key);
+    if (recovery) {
+      const recovered = await recovery;
+      if (recovered) return recovered;
+    }
     const current = this.inFlight.get(key);
     if (current) return current;
 
@@ -612,11 +648,12 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
       return pendingResponse(call, transaction);
     }
 
-    const finality = await verifyFeeSplitReceiptFinality({
+    const finality = await waitForFeeSplitReceiptFinality({
       reader: this.chain,
       receipt,
       confirmationsRequired: this.confirmationsRequired,
-      timeoutMs: this.finalityTimeoutMs,
+      requestTimeoutMs: Math.min(this.finalityTimeoutMs, this.inlineFinalityWaitMs || this.finalityTimeoutMs),
+      waitTimeoutMs: this.inlineFinalityWaitMs,
       requireFinalizedBlock: this.requireBaseFinalizedBlock && call.network === "eip155:8453",
     });
     if (finality.status !== "finalized") return pendingResponse(call, transaction);
@@ -693,11 +730,12 @@ export class ViemFeeSplitSettlementAdapter implements FeeSplitSettlementAdapter 
       return pendingResponse(call, transaction);
     }
     if (!receipt) return pendingResponse(call, transaction);
-    const finality = await verifyFeeSplitReceiptFinality({
+    const finality = await waitForFeeSplitReceiptFinality({
       reader: this.chain,
       receipt,
       confirmationsRequired: this.confirmationsRequired,
-      timeoutMs: this.finalityTimeoutMs,
+      requestTimeoutMs: Math.min(this.finalityTimeoutMs, this.inlineFinalityWaitMs || this.finalityTimeoutMs),
+      waitTimeoutMs: this.inlineFinalityWaitMs,
       requireFinalizedBlock: this.requireBaseFinalizedBlock,
     });
     if (finality.status !== "finalized") return pendingResponse(call, transaction);

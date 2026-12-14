@@ -6,11 +6,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
-import { x402Client } from "@x402/core/client";
 import {
   decodePaymentRequiredHeader,
   decodePaymentResponseHeader,
-  x402HTTPClient,
 } from "@x402/core/http";
 import { keccak256, type Abi, type Hex } from "viem";
 import {
@@ -22,7 +20,7 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
-import { createFeeSplitClientHandler } from "@netthouse/sdk/x402-v2";
+import { createNetthouseX402V2Client } from "@netthouse/sdk/x402-v2";
 import {
   createFeeSplitFacilitatorHandler,
   type FeeSplitSettlementAdapter,
@@ -34,7 +32,6 @@ import {
   ViemFeeSplitSettlementAdapter,
 } from "../src/x402/v2/contract-adapter.js";
 import {
-  FEE_SPLIT_FACILITATOR_PREFIX,
   LOCAL_FEE_SPLIT_RESOURCE_PATH,
   LOCAL_X402_V2_NETWORK,
   registerLocalFeeSplitV2Routes,
@@ -180,7 +177,7 @@ async function startLocalAnvil(): Promise<StartedAnvil> {
 }
 
 runDescribe("x402 v2 Fastify → viem → local Anvil end-to-end", () => {
-  it("settles, verifies the on-chain split, recovers after adapter restart, and rejects payment replay without rebroadcast", async () => {
+  it("delivers the first SDK payment after durable recovery with one on-chain split", async () => {
     let anvil: StartedAnvil | undefined;
     let app: FastifyInstance | undefined;
     try {
@@ -236,6 +233,7 @@ runDescribe("x402 v2 Fastify → viem → local Anvil end-to-end", () => {
       const baseViemChain = createViemFeeSplitChainClient({
         publicClient,
         walletClient: {
+          account: { address: RELAYER_ACCOUNT.address, type: "local" },
           prepareTransactionRequest: (request: unknown) => walletClient.prepareTransactionRequest(request as never),
           signTransaction: (request: unknown) => walletClient.signTransaction(request as never) as Promise<Hex>,
           sendRawTransaction: async ({ serializedTransaction }: { serializedTransaction: Hex }) => {
@@ -257,13 +255,25 @@ runDescribe("x402 v2 Fastify → viem → local Anvil end-to-end", () => {
         splitterAddress: splitter,
       });
       let receiptRecoveryEnabled = false;
+      let receiptObserved = false;
+      let finalityPollCount = 0;
+      let minedSecondConfirmation = false;
       const chainClient = {
         simulate: (call: Parameters<typeof baseViemChain.simulate>[0]) => baseViemChain.simulate(call),
         prepare: (request: unknown) => baseViemChain.prepare(request),
         broadcast: (serializedTransaction: Hex) => baseViemChain.broadcast(serializedTransaction),
         lookupBySenderAndNonce: (relayerAddress: `0x${string}`, nonce: number) =>
           baseViemChain.lookupBySenderAndNonce(relayerAddress, nonce),
-        getCurrentBlockNumber: () => baseViemChain.getCurrentBlockNumber(),
+        async getCurrentBlockNumber() {
+          const head = await baseViemChain.getCurrentBlockNumber();
+          if (!receiptObserved || minedSecondConfirmation) return head;
+          finalityPollCount += 1;
+          if (finalityPollCount === 1) return head;
+          await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
+          await publicClient.request({ method: "anvil_mine", params: ["0x1"] } as never);
+          minedSecondConfirmation = true;
+          return baseViemChain.getCurrentBlockNumber();
+        },
         getBlockHash: (blockNumber: bigint) => baseViemChain.getBlockHash(blockNumber),
         async waitForReceipt(hash: Hex, timeoutMs: number) {
           const receipt = await baseViemChain.waitForReceipt(hash, timeoutMs);
@@ -272,16 +282,21 @@ runDescribe("x402 v2 Fastify → viem → local Anvil end-to-end", () => {
             hideReceiptOnce = false;
             return null;
           }
+          if (receipt) receiptObserved = true;
           return receipt;
         },
       };
       const durableStore = new InMemoryFeeSplitSettlementStore();
-      let activeAdapter = new ViemFeeSplitSettlementAdapter(
+      const activeAdapter = new ViemFeeSplitSettlementAdapter(
         chainClient,
         splitter,
         TEST_CIPHER,
         durableStore,
-        5_000,
+        100,
+        2,
+        1_000,
+        false,
+        1_000,
       );
       const settlementAdapter: FeeSplitSettlementAdapter = {
         simulate: (call) => activeAdapter.simulate(call),
@@ -331,91 +346,75 @@ runDescribe("x402 v2 Fastify → viem → local Anvil end-to-end", () => {
       });
       await app.ready();
 
-      const challenge = await app.inject({ method: "GET", url: LOCAL_FEE_SPLIT_RESOURCE_PATH });
-      expect(challenge.statusCode).toBe(402);
-      const paymentRequired = decodePaymentRequiredHeader(String(challenge.headers["payment-required"]));
-      const httpClient = new x402HTTPClient(x402Client.fromConfig({
-        schemes: [{
-          network: LOCAL_X402_V2_NETWORK,
-          client: createFeeSplitClientHandler({
-            network: LOCAL_X402_V2_NETWORK,
-            asset: token,
-            splitter,
-            feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
-            assetDomainName: "USD Coin",
-            quoteSigner: QUOTE_ACCOUNT.address,
-            account: BUYER_ACCOUNT,
-            nowSeconds: () => NOW,
-          }),
-        }],
-        spendControls: {
-          allowedAssets: [{ network: LOCAL_X402_V2_NETWORK, asset: token, maxAmountPerPayment: "1000000" }],
-        },
-      }));
-      const paymentPayload = await httpClient.createPaymentPayload(paymentRequired);
-      const requirements = paymentPayload.accepted;
-      const facilitatorRequest = {
-        x402Version: 2,
-        paymentPayload,
-        paymentRequirements: requirements,
-      };
-
-      const verify = await app.inject({
-        method: "POST",
-        url: `${FEE_SPLIT_FACILITATOR_PREFIX}/verify`,
-        payload: facilitatorRequest,
-      });
-      expect(verify.statusCode).toBe(200);
-      expect(verify.json()).toMatchObject({ isValid: true, payer: BUYER_ACCOUNT.address });
-
-      const paid = await app.inject({
-        method: "GET",
-        url: LOCAL_FEE_SPLIT_RESOURCE_PATH,
-        headers: httpClient.encodePaymentSignatureHeader(paymentPayload),
-      });
-      const pendingHeader = paid.headers["payment-response"];
-      expect(pendingHeader).toBeDefined();
-      const pendingResult = decodePaymentResponseHeader(String(pendingHeader));
-      expect(pendingResult).toMatchObject({
-        success: false,
-        errorReason: "settlement_pending",
-      });
-      expect(pendingResult.transaction).toMatch(/^0x[0-9a-f]{64}$/i);
-      // x402 core retries settlement_pending once with the same payload; both attempts fail before RPC.
-      expect(splitterBroadcasts).toBe(2);
-      expect(broadcastedRawTransactions).toHaveLength(2);
-      expect(new Set(broadcastedRawTransactions).size).toBe(1);
-      expect(keccak256(broadcastedRawTransactions[0] as Hex)).toBe(pendingResult.transaction);
-      expect(durableStore.snapshot()).toMatchObject([{ status: "prepared", transaction: pendingResult.transaction }]);
-
-      receiptRecoveryEnabled = true;
-      faultMode = "accept_then_lose_response";
-      const attemptsBeforeRecovery = splitterBroadcasts;
-      // Restart after prepared persistence and again after Anvil accepts a transaction whose RPC response is lost.
-      let settlement: Record<string, unknown> | undefined;
-      for (let attempt = 0; attempt < 4; attempt += 1) {
-        activeAdapter = new ViemFeeSplitSettlementAdapter(chainClient, splitter, TEST_CIPHER, durableStore, 5_000);
-        const recovered = await app.inject({
-          method: "POST",
-          url: `${FEE_SPLIT_FACILITATOR_PREFIX}/settle`,
-          payload: facilitatorRequest,
-        });
-        expect(recovered.statusCode).toBe(200);
-        const response = recovered.json() as Record<string, unknown>;
-        if (response.success === true) {
-          settlement = response;
-          break;
+      let firstPaidStatus: number | undefined;
+      let firstPendingSettlement: { success?: boolean; errorReason?: string; transaction?: string } | undefined;
+      let quoteId: Hex | undefined;
+      let paidHttpRequests = 0;
+      const paymentSignatures: string[] = [];
+      const loopbackFetch: typeof fetch = async (input, init) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const signature = request.headers.get("PAYMENT-SIGNATURE");
+        if (signature) {
+          paymentSignatures.push(signature);
+          paidHttpRequests += 1;
         }
-        expect(response).toMatchObject({
-          success: false,
-          errorReason: "settlement_pending",
-          transaction: pendingResult.transaction,
+        const url = new URL(request.url);
+        const injected = await app!.inject({
+          method: request.method as "GET",
+          url: `${url.pathname}${url.search}`,
+          headers: Object.fromEntries(request.headers.entries()),
         });
-      }
-      if (!settlement) throw new Error("The Anvil settlement did not recover within four persisted-outbox attempts");
-      expect(settlement).toMatchObject({
+        if (!signature && injected.statusCode === 402) {
+          const requiredHeader = injected.headers["payment-required"];
+          if (requiredHeader) {
+            const challenge = decodePaymentRequiredHeader(String(requiredHeader));
+            const quote = challenge.accepts[0]?.extra?.feeSplitQuote as { quoteId?: Hex } | undefined;
+            quoteId = quote?.quoteId;
+          }
+        }
+        if (signature && paidHttpRequests === 1) {
+          firstPaidStatus = injected.statusCode;
+          const responseHeader = injected.headers["payment-response"];
+          if (responseHeader) {
+            firstPendingSettlement = decodePaymentResponseHeader(String(responseHeader));
+          }
+          faultMode = "accept_then_lose_response";
+          receiptRecoveryEnabled = true;
+        }
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(injected.headers)) {
+          if (typeof value === "string") headers.set(name, value);
+          else if (Array.isArray(value)) headers.set(name, value.join(", "));
+        }
+        return new Response(injected.body, { status: injected.statusCode, headers });
+      };
+      const client = createNetthouseX402V2Client({
+        privateKey: `0x${"0".repeat(63)}2`,
+        network: LOCAL_X402_V2_NETWORK,
+        asset: token,
+        splitter,
+        feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
+        assetDomainName: "USD Coin",
+        quoteSigner: QUOTE_ACCOUNT.address,
+        nowSeconds: () => NOW,
+        maxAmountPerPayment: TEST_GROSS.toString(),
+        maxSettlementWaitMs: 1_000,
+        settlementRetryIntervalMs: 1,
+        fetch: loopbackFetch,
+      });
+      const result = await client.fetch(`http://localhost${LOCAL_FEE_SPLIT_RESOURCE_PATH}`);
+
+      expect(firstPaidStatus).toBe(402);
+      expect(firstPendingSettlement).toMatchObject({ success: false, errorReason: "settlement_pending" });
+      const txHash = firstPendingSettlement?.transaction as Hex;
+      expect(txHash).toMatch(/^0x[0-9a-f]{64}$/i);
+      expect(quoteId).toMatch(/^0x[0-9a-f]{64}$/i);
+      expect(result.response.status).toBe(200);
+      expect(result.paid).toBe(true);
+      expect(await result.response.json()).toMatchObject({ data: { type: "local-fee-split-test" } });
+      expect(result.settlement).toMatchObject({
         success: true,
-        transaction: pendingResult.transaction,
+        transaction: txHash,
         network: LOCAL_X402_V2_NETWORK,
         payer: BUYER_ACCOUNT.address,
         amount: TEST_GROSS.toString(),
@@ -427,12 +426,14 @@ runDescribe("x402 v2 Fastify → viem → local Anvil end-to-end", () => {
           feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
         },
       });
-      expect(splitterBroadcasts).toBe(attemptsBeforeRecovery + 1);
-      expect(broadcastedRawTransactions).toHaveLength(splitterBroadcasts);
+      expect(paidHttpRequests).toBeGreaterThanOrEqual(2);
+      expect(new Set(paymentSignatures).size).toBe(1);
+      expect(finalityPollCount).toBeGreaterThanOrEqual(2);
+      expect(minedSecondConfirmation).toBe(true);
+      expect(durableStore.snapshot()).toMatchObject([{ status: "confirmed", transaction: txHash }]);
       expect(new Set(broadcastedRawTransactions).size).toBe(1);
-      expect(keccak256(broadcastedRawTransactions[0] as Hex)).toBe(pendingResult.transaction);
+      expect(keccak256(broadcastedRawTransactions[0] as Hex)).toBe(txHash);
 
-      const txHash = settlement.transaction as Hex;
       const receipt = await publicClient.getTransactionReceipt({ hash: txHash });
       expect(receipt.status).toBe("success");
       const minedTransaction = await publicClient.getTransaction({ hash: txHash });
@@ -473,14 +474,13 @@ runDescribe("x402 v2 Fastify → viem → local Anvil end-to-end", () => {
         sellerNet: 47_500n,
       });
 
-      const quoteEnvelope = requirements.extra?.feeSplitQuote as { quoteId: Hex };
-      expect(splitEvents[0]?.quoteId.toLowerCase()).toBe(quoteEnvelope.quoteId.toLowerCase());
+      expect(splitEvents[0]?.quoteId.toLowerCase()).toBe(quoteId?.toLowerCase());
       const [buyerBalance, sellerBalance, feeBalance, splitterBalance, authorizationUsed] = await Promise.all([
         publicClient.readContract({ address: token, abi: tokenArtifact.abi, functionName: "balanceOf", args: [BUYER_ACCOUNT.address] } as never) as Promise<bigint>,
         publicClient.readContract({ address: token, abi: tokenArtifact.abi, functionName: "balanceOf", args: [SELLER_ACCOUNT.address] } as never) as Promise<bigint>,
         publicClient.readContract({ address: token, abi: tokenArtifact.abi, functionName: "balanceOf", args: [FEE_RECIPIENT_ACCOUNT.address] } as never) as Promise<bigint>,
         publicClient.readContract({ address: token, abi: tokenArtifact.abi, functionName: "balanceOf", args: [splitter] } as never) as Promise<bigint>,
-        publicClient.readContract({ address: token, abi: tokenArtifact.abi, functionName: "authorizationState", args: [BUYER_ACCOUNT.address, quoteEnvelope.quoteId] } as never) as Promise<boolean>,
+        publicClient.readContract({ address: token, abi: tokenArtifact.abi, functionName: "authorizationState", args: [BUYER_ACCOUNT.address, quoteId as Hex] } as never) as Promise<boolean>,
       ]);
       expect({ buyerBalance, sellerBalance, feeBalance, splitterBalance, authorizationUsed }).toEqual({
         buyerBalance: BUYER_MINT - TEST_GROSS,
@@ -490,23 +490,19 @@ runDescribe("x402 v2 Fastify → viem → local Anvil end-to-end", () => {
         authorizationUsed: true,
       });
 
+      const broadcastsAfterDelivery = splitterBroadcasts;
+      expect(result.paymentHeader).toBeDefined();
       const replayedPayment = await app.inject({
         method: "GET",
         url: LOCAL_FEE_SPLIT_RESOURCE_PATH,
-        headers: httpClient.encodePaymentSignatureHeader(paymentPayload),
+        headers: { "PAYMENT-SIGNATURE": result.paymentHeader! },
       });
-      expect(replayedPayment.statusCode).not.toBe(200);
-      const replayedSettle = await app.inject({
-        method: "POST",
-        url: `${FEE_SPLIT_FACILITATOR_PREFIX}/settle`,
-        payload: facilitatorRequest,
-      });
-      expect(replayedSettle.statusCode).toBe(200);
-      expect(replayedSettle.json()).toMatchObject({
+      expect(replayedPayment.statusCode).toBe(200);
+      expect(decodePaymentResponseHeader(String(replayedPayment.headers["payment-response"]))).toMatchObject({
         success: true,
         transaction: txHash,
       });
-      expect(splitterBroadcasts).toBe(attemptsBeforeRecovery + 1);
+      expect(splitterBroadcasts).toBe(broadcastsAfterDelivery);
 
       expect(await publicClient.getChainId()).toBe(31337);
     } finally {

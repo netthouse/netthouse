@@ -344,6 +344,95 @@ describe("ViemFeeSplitSettlementAdapter", () => {
     expect(chain.broadcast).toHaveBeenCalledOnce();
   });
 
+  it("waits briefly for Base finality during the first settlement request", async () => {
+    const original = await makeCall();
+    const call: FeeSplitCall = {
+      ...original,
+      network: "eip155:8453",
+      quote: { ...original.quote, chainId: "8453" },
+    };
+    const actualFeeBreakdown = {
+      l2FeeWei: "42000000000000",
+      l1FeeWei: "9000000000000",
+      operatorFeeWei: "1000000000000",
+      totalFeeWei: "52000000000000",
+    };
+    const getFinalizedBlockNumber = vi.fn().mockResolvedValueOnce(122n).mockResolvedValue(123n);
+    const chain = makeChain({
+      prepare: vi.fn().mockResolvedValue({ serializedTransaction: SERIALIZED_TRANSACTION, plan: makePlan(call) }),
+      waitForReceipt: vi.fn().mockResolvedValue(successReceipt(call)),
+      getFinalizedBlockNumber,
+      getActualBaseFeeBreakdown: vi.fn().mockResolvedValue(actualFeeBreakdown),
+    });
+    const store = new InMemoryFeeSplitSettlementStore();
+    const adapter = new ViemFeeSplitSettlementAdapter(chain, SPLITTER, CIPHER, store, 10, 1, 10, true, 1_000);
+
+    const result = await adapter.settle(call);
+
+    expect(result).toMatchObject({ success: true, transaction: TX_HASH });
+    expect(getFinalizedBlockNumber).toHaveBeenCalledTimes(2);
+    expect(chain.broadcast).toHaveBeenCalledOnce();
+    expect(store.snapshot()).toMatchObject([{ status: "confirmed", transaction: TX_HASH }]);
+  });
+
+  it("recovers and finalizes the exact persisted submitted transaction without reserving or broadcasting another", async () => {
+    const original = await makeCall();
+    const call: FeeSplitCall = {
+      ...original,
+      network: "eip155:8453",
+      quote: { ...original.quote, chainId: "8453" },
+    };
+    const actualFeeBreakdown = {
+      l2FeeWei: "42000000000000",
+      l1FeeWei: "9000000000000",
+      operatorFeeWei: "1000000000000",
+      totalFeeWei: "52000000000000",
+    };
+    const store = new InMemoryFeeSplitSettlementStore();
+    const reserveSpy = vi.spyOn(store, "reserve");
+    const initialChain = makeChain({
+      prepare: vi.fn().mockResolvedValue({ serializedTransaction: SERIALIZED_TRANSACTION, plan: makePlan(call) }),
+      waitForReceipt: vi.fn().mockResolvedValue(successReceipt(call)),
+      getFinalizedBlockNumber: vi.fn().mockResolvedValue(122n),
+      getActualBaseFeeBreakdown: vi.fn().mockResolvedValue(actualFeeBreakdown),
+    });
+    const initialAdapter = new ViemFeeSplitSettlementAdapter(initialChain, SPLITTER, CIPHER, store, 10, 1, 10, true);
+    expect(await initialAdapter.settle(call)).toMatchObject({
+      success: false,
+      errorReason: "settlement_pending",
+      transaction: TX_HASH,
+    });
+    expect(store.snapshot()).toMatchObject([{ status: "submitted", transaction: TX_HASH }]);
+
+    const getFinalizedBlockNumber = vi.fn().mockResolvedValueOnce(122n).mockResolvedValue(123n);
+    const recoveryChain = makeChain({
+      waitForReceipt: vi.fn().mockResolvedValue(successReceipt(call)),
+      getFinalizedBlockNumber,
+      getActualBaseFeeBreakdown: vi.fn().mockResolvedValue(actualFeeBreakdown),
+    });
+    const recoveryAdapter = new ViemFeeSplitSettlementAdapter(
+      recoveryChain,
+      SPLITTER,
+      CIPHER,
+      store,
+      10,
+      1,
+      10,
+      true,
+      1_000,
+    );
+
+    const recovered = await recoveryAdapter.recover(call);
+
+    expect(recovered).toMatchObject({ success: true, transaction: TX_HASH });
+    expect(getFinalizedBlockNumber).toHaveBeenCalledTimes(2);
+    expect(reserveSpy).toHaveBeenCalledOnce();
+    expect(recoveryChain.simulate).not.toHaveBeenCalled();
+    expect(recoveryChain.prepare).not.toHaveBeenCalled();
+    expect(recoveryChain.broadcast).not.toHaveBeenCalled();
+    expect(store.snapshot()).toMatchObject([{ status: "confirmed", transaction: TX_HASH }]);
+  });
+
   it("revalidates a cached Base confirmation against its persisted receipt block and finalized head", async () => {
     const original = await makeCall();
     const call: FeeSplitCall = {
