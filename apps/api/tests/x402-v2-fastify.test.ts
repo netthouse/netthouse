@@ -8,7 +8,10 @@ import {
 } from "@x402/core/http";
 import { x402Client } from "@x402/core/client";
 import type { SettleResponse } from "@x402/core/types";
-import { createFeeSplitClientHandler } from "@netthouse/sdk/x402-v2";
+import {
+  createFeeSplitClientHandler,
+  createNetthouseX402V2Client,
+} from "@netthouse/sdk/x402-v2";
 import {
   FEE_SPLIT_FACILITATOR_PREFIX,
   LOCAL_FEE_SPLIT_RESOURCE_PATH,
@@ -292,6 +295,89 @@ describe("local x402 v2 Fastify bridge", () => {
       });
       expect(preflight.statusCode).toBe(204);
       expect(preflight.headers["access-control-allow-headers"]?.toLowerCase()).toContain("payment-signature");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("retries the first client payment with the same signature until HTTP 200 data is delivered", async () => {
+    let finalityReached = false;
+    let successfulSettlementCount = 0;
+    const adapter: FeeSplitSettlementAdapter = {
+      simulate: vi.fn().mockResolvedValue(undefined),
+      settle: vi.fn(async (call): Promise<SettleResponse> => {
+        if (!finalityReached) {
+          return {
+            success: false,
+            errorReason: "settlement_pending",
+            transaction: TX_HASH,
+            network: call.network,
+            payer: call.authorization.from,
+            amount: call.quote.gross,
+          };
+        }
+        successfulSettlementCount += 1;
+        return {
+          success: true,
+          transaction: TX_HASH,
+          network: call.network,
+          payer: call.authorization.from,
+          amount: call.quote.gross,
+        };
+      }),
+    };
+    const { app } = await makeApp(adapter);
+    const paymentSignatures: string[] = [];
+    let paidHttpRequests = 0;
+    const loopbackFetch: typeof fetch = async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const signature = request.headers.get("PAYMENT-SIGNATURE");
+      if (signature) {
+        paymentSignatures.push(signature);
+        paidHttpRequests += 1;
+      }
+      const url = new URL(request.url);
+      const injected = await app.inject({
+        method: request.method as "GET",
+        url: `${url.pathname}${url.search}`,
+        headers: Object.fromEntries(request.headers.entries()),
+      });
+      if (signature && paidHttpRequests === 1) finalityReached = true;
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(injected.headers)) {
+        if (typeof value === "string") headers.set(name, value);
+        else if (Array.isArray(value)) headers.set(name, value.join(", "));
+      }
+      return new Response(injected.body, { status: injected.statusCode, headers });
+    };
+    const client = createNetthouseX402V2Client({
+      privateKey: `0x${"0".repeat(63)}2`,
+      network: NETWORK,
+      asset: ASSET,
+      splitter: SPLITTER,
+      feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
+      assetDomainName: "USD Coin",
+      quoteSigner: QUOTE_ACCOUNT.address,
+      nowSeconds: () => NOW,
+      maxAmountPerPayment: "50000",
+      maxSettlementWaitMs: 1_000,
+      settlementRetryIntervalMs: 1,
+      fetch: loopbackFetch,
+    });
+
+    try {
+      const result = await client.fetch(`http://localhost${LOCAL_FEE_SPLIT_RESOURCE_PATH}`);
+
+      expect(result.response.status).toBe(200);
+      expect(result.paid).toBe(true);
+      expect(await result.response.json()).toMatchObject({
+        data: { type: "local-fee-split-test", network: NETWORK },
+      });
+      expect(result.settlement).toMatchObject({ success: true, transaction: TX_HASH });
+      expect(paidHttpRequests).toBeGreaterThanOrEqual(2);
+      expect(new Set(paymentSignatures).size).toBe(1);
+      expect(successfulSettlementCount).toBe(1);
+      expect(adapter.simulate).toHaveBeenCalled();
     } finally {
       await app.close();
     }

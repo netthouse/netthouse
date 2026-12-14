@@ -200,6 +200,58 @@ describe("NetthouseX402V2Client", () => {
     expect(result.settlement).toMatchObject({ success: true, transaction: TX_HASH });
   });
 
+  it("fails closed if settlement recovery changes the transaction hash", async () => {
+    const challenge = await makeChallenge();
+    const pending: SettleResponse = {
+      success: false,
+      errorReason: "settlement_pending",
+      transaction: TX_HASH,
+      network: NETWORK,
+      payer: BUYER_ACCOUNT.address,
+      amount: "50000",
+    };
+    const conflicting: SettleResponse = {
+      success: true,
+      transaction: `0x${"e".repeat(64)}`,
+      network: NETWORK,
+      payer: BUYER_ACCOUNT.address,
+      amount: "50000",
+    };
+    const requests: Request[] = [];
+    const fetchStub = vi.fn(async (input: Request | URL | string, init?: RequestInit): Promise<Response> => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      requests.push(request);
+      if (requests.length === 1) {
+        return new Response("", {
+          status: 402,
+          headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader(challenge) },
+        });
+      }
+      return new Response("{}", {
+        status: requests.length === 2 ? 402 : 200,
+        headers: { "PAYMENT-RESPONSE": encodePaymentResponseHeader(requests.length === 2 ? pending : conflicting) },
+      });
+    });
+
+    const client = createNetthouseX402V2Client({
+      privateKey: `0x${"0".repeat(63)}2`,
+      network: NETWORK,
+      asset: ASSET,
+      splitter: SPLITTER,
+      feeRecipient: FEE_RECIPIENT_ACCOUNT.address,
+      assetDomainName: "USD Coin",
+      quoteSigner: QUOTE_ACCOUNT.address,
+      nowSeconds: () => NOW,
+      fetch: fetchStub as typeof fetch,
+      maxSettlementWaitMs: 100,
+      settlementRetryIntervalMs: 1,
+    });
+
+    await expect(client.fetch(RESOURCE_URL)).rejects.toThrow("transaction changed");
+    expect(fetchStub).toHaveBeenCalledTimes(3);
+    expect(requests[2]?.headers.get("PAYMENT-SIGNATURE")).toBe(requests[1]?.headers.get("PAYMENT-SIGNATURE"));
+  });
+
   it("returns an unpaid ordinary response without a second fetch", async () => {
     const fetchStub = vi.fn(async (): Promise<Response> => new Response("ok", { status: 200 }));
     const client = createNetthouseX402V2Client({

@@ -477,14 +477,21 @@ export class NetthouseX402V2Client {
     if (this.maxSettlementWaitMs > 0 && response.status === 402 &&
       settlement?.success === false && settlement.errorReason === "settlement_pending" &&
       typeof settlement.transaction === "string" && /^0x[a-f0-9]{64}$/i.test(settlement.transaction)) {
+      const recoveryTransaction = settlement.transaction;
       const deadline = Date.now() + this.maxSettlementWaitMs;
       let delayMs = this.settlementRetryIntervalMs;
       while (Date.now() < deadline) {
         await new Promise<void>((resolve) => setTimeout(resolve, Math.min(delayMs, Math.max(0, deadline - Date.now()))));
         if (Date.now() >= deadline) break;
         response = await this.fetchImpl(makePaidRequest());
-        settlementHeader = response.headers.get("PAYMENT-RESPONSE");
-        settlement = settlementHeader ? decodePaymentResponseHeader(settlementHeader) : undefined;
+        const nextSettlementHeader = response.headers.get("PAYMENT-RESPONSE");
+        const nextSettlement = nextSettlementHeader ? decodePaymentResponseHeader(nextSettlementHeader) : undefined;
+        if (!nextSettlement) break;
+        if (nextSettlement.transaction !== recoveryTransaction) {
+          throw new Error("x402 settlement transaction changed while recovering the same payment");
+        }
+        settlementHeader = nextSettlementHeader;
+        settlement = nextSettlement;
         if (response.status !== 402 || settlement?.success !== false ||
           settlement.errorReason !== "settlement_pending" ||
           typeof settlement.transaction !== "string" || !/^0x[a-f0-9]{64}$/i.test(settlement.transaction)) {

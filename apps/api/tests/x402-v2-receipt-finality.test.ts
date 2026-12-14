@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Hex } from "viem";
-import { verifyFeeSplitReceiptFinality } from "../src/x402/v2/receipt-finality.js";
+import {
+  verifyFeeSplitReceiptFinality,
+  waitForFeeSplitReceiptFinality,
+} from "../src/x402/v2/receipt-finality.js";
 
 const RECEIPT_HASH = `0x${"a".repeat(64)}` as Hex;
 const CANONICAL_HASH = `0x${"b".repeat(64)}` as Hex;
@@ -51,6 +54,44 @@ describe("fee-split receipt finality", () => {
     });
 
     expect(result).toEqual({ status: "awaiting_confirmations", confirmations: 8n });
+  });
+
+  it("polls the finalized head within the configured short wait and returns once the receipt finalizes", async () => {
+    const getFinalizedBlockNumber = vi.fn().mockResolvedValueOnce(122n).mockResolvedValue(123n);
+    const result = await waitForFeeSplitReceiptFinality({
+      reader: makeReader({
+        getCurrentBlockNumber: async () => 130n,
+        getFinalizedBlockNumber,
+      }),
+      receipt: RECEIPT,
+      confirmationsRequired: 3,
+      requestTimeoutMs: 1_000,
+      waitTimeoutMs: 100,
+      pollIntervalMs: 1,
+      requireFinalizedBlock: true,
+    });
+
+    expect(result).toEqual({ status: "finalized", confirmations: 8n });
+    expect(getFinalizedBlockNumber).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns a pending outcome when finality is not reached before the bounded wait expires", async () => {
+    const getFinalizedBlockNumber = vi.fn().mockResolvedValue(122n);
+    const result = await waitForFeeSplitReceiptFinality({
+      reader: makeReader({
+        getCurrentBlockNumber: async () => 130n,
+        getFinalizedBlockNumber,
+      }),
+      receipt: RECEIPT,
+      confirmationsRequired: 3,
+      requestTimeoutMs: 1_000,
+      waitTimeoutMs: 8,
+      pollIntervalMs: 1,
+      requireFinalizedBlock: true,
+    });
+
+    expect(result).toEqual({ status: "awaiting_confirmations", confirmations: 8n });
+    expect(getFinalizedBlockNumber.mock.calls.length).toBeGreaterThan(1);
   });
 
   it.each([123n, 124n])("finalizes a canonical receipt at or below finalized height %s", async (finalizedHead) => {
